@@ -129,9 +129,14 @@ pub struct ImageArgs {
     #[arg(long)]
     pub no_retry: bool,
 
-    /// 開始前にデバイスをアンマウントする(macOS の `diskutil unmountDisk`)。
+    /// 開始前にデバイスをアンマウントする(macOS は `diskutil unmountDisk`、
+    /// Windows はボリュームをロックして外す)。
     #[arg(long)]
     pub unmount: bool,
+
+    /// アンマウントできないボリュームがあっても、尋ねずに続ける。
+    #[arg(long, requires = "unmount")]
+    pub allow_mounted: bool,
 
     /// mapfile のない既存イメージへの上書きを許可する。
     #[arg(long)]
@@ -149,10 +154,12 @@ pub fn run(args: ImageArgs) -> Result<Outcome, Box<dyn std::error::Error>> {
     let info = device.info().clone();
     check_safety(&info, &args)?;
 
-    if args.unmount {
-        println!("{} をアンマウントする...", info.id);
-        ofr_device::unmount_device(&info.id)?;
-    }
+    // 作業が終わるまで持っておく。Windows では落とすとボリュームが再マウントされる。
+    let _unmounted = if args.unmount {
+        Some(source::unmount(&info.id, args.allow_mounted)?)
+    } else {
+        None
+    };
 
     let map_path = if args.no_mapfile {
         None
@@ -226,6 +233,7 @@ pub fn run(args: ImageArgs) -> Result<Outcome, Box<dyn std::error::Error>> {
             parse_duration(&args.wait_timeout)?,
             Arc::clone(&cancel),
             tty,
+            args.unmount,
         ));
     }
     let summary = imager.run(&args.output, map_path.as_deref())?;
@@ -339,7 +347,10 @@ fn stall_handler(
     wait_timeout: Duration,
     cancel: Arc<AtomicBool>,
     tty: bool,
+    unmount: bool,
 ) -> impl FnMut(&ofr_image::Stall) -> StallAction + Send + 'static {
+    // 挿し直したメディアは OS が自動でマウントし直すので、外し直したものをここで持つ。
+    let mut remounted: Vec<ofr_device::Unmounted> = Vec::new();
     move |stall| {
         let mut err = std::io::stderr();
         if tty {
@@ -373,6 +384,13 @@ fn stall_handler(
             let _ = err.flush();
         });
 
+        if let Some(id) = &back
+            && unmount
+        {
+            // 前のロックは抜いた時点で無効になっている。
+            remounted.clear();
+            remounted.extend(source::unmount_after_replug(id));
+        }
         if back.is_some() {
             StallAction::Resume
         } else {

@@ -3,7 +3,7 @@
 
   import { bytes, duration, percent } from "../lib/format";
   import { t } from "../lib/i18n";
-  import { app, resetJob, stopJob } from "../lib/state.svelte";
+  import { app, continueWithMountedVolumes, resetJob, stopJob } from "../lib/state.svelte";
   import ErrorBox from "../components/ErrorBox.svelte";
   import ProgressPanel from "../components/ProgressPanel.svelte";
 
@@ -48,7 +48,21 @@
 <div class="col" style="gap: 16px; max-width: 860px">
   <h2>{$t(`run.${app.mode === "formatted" || app.mode === "deleted" ? "scan" : app.mode}`)}</h2>
 
-  {#if job.error}
+  {#if job.error?.code === "volumeLocked"}
+    <!-- 失敗ではなく判断を仰ぐ場面なので、赤いエラーではなく警告として出す。 -->
+    <div class="notice warn col" style="gap: 8px">
+      <b>{$t("run.volumeLocked.title")}</b>
+      <span>{$t("run.volumeLocked.body")}</span>
+      <span class="mono" style="white-space: pre-wrap">{job.error.message}</span>
+      <span class="muted">{$t("run.volumeLocked.advice")}</span>
+    </div>
+    <div class="row">
+      <button class="primary" onclick={retry}>{$t("run.volumeLocked.stop")}</button>
+      <button class="danger" onclick={continueWithMountedVolumes}>
+        {$t("run.volumeLocked.continue")}
+      </button>
+    </div>
+  {:else if job.error}
     <ErrorBox error={job.error} />
     <div class="row">
       <button class="primary" onclick={retry}>{$t("common.retry")}</button>

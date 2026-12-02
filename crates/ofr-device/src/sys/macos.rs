@@ -233,7 +233,16 @@ pub fn disk_id_for_path(path: &Path) -> Option<String> {
 /// マウント中でも raw デバイスは読めるが、OS のキャッシュや Spotlight の
 /// アクセスを止めたい場合に使う。**呼び出す前に必ずユーザーへ確認すること**
 /// (PLAN.md 5.1)。
-pub fn unmount_device(id: &str) -> Result<()> {
+pub fn unmount_device(id: &str) -> Result<(UnmountHold, Vec<crate::LockFailure>)> {
+    unmount_disk(id).map(|()| (UnmountHold, Vec::new()))
+}
+
+/// アンマウントの効果を保つためのもの。macOS では `diskutil` の効果が
+/// 続くので中身がない。
+#[derive(Debug)]
+pub struct UnmountHold;
+
+fn unmount_disk(id: &str) -> Result<()> {
     let bsd = bsd_name(id);
     let out = Command::new("diskutil")
         .args(["unmountDisk", &bsd])

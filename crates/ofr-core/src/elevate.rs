@@ -226,7 +226,7 @@ impl CoreError {
             crate::ErrorCode::PermissionDenied => Some(permission_hint(source)),
             crate::ErrorCode::FullDiskAccess => Some(full_disk_access_hint(source)),
             crate::ErrorCode::Busy => Some(format!(
-                "{source} は使用中です。macOSなら「開始前にアンマウントする」を有効にして実行し直してください。"
+                "{source} は使用中です。「開始前にアンマウントする」を有効にして実行し直してください。"
             )),
             _ => None,
         }

@@ -79,6 +79,8 @@ export const app = $state({
   /** 選ばれた項目の合計バイト数(表示用)。 */
   selectionBytes: 0,
   job: emptyJob(),
+  /** 直近に始めたジョブの指定。警告への了承後に送り直すのに使う。 */
+  lastRequest: null as JobRequest | null,
 });
 
 /** ジョブの状態を空に戻す。 */
@@ -143,6 +145,7 @@ export async function runJob(request: JobRequest) {
     await dropSession();
   }
   resetJob();
+  app.lastRequest = request;
   app.job.running = true;
   try {
     app.job.id = await api.startJob(request);
@@ -150,6 +153,17 @@ export async function runJob(request: JobRequest) {
     app.job.running = false;
     app.job.error = e as ApiError;
   }
+}
+
+/**
+ * ボリュームを外せなかったジョブを、了承を得たうえで外せないまま続ける。
+ *
+ * アンマウントは開始直後に行うので、この時点では何も読み始めていない。
+ */
+export async function continueWithMountedVolumes() {
+  const request = app.lastRequest;
+  if (request?.kind !== "image" && request?.kind !== "carve") return;
+  await runJob({ ...request, allowMounted: true });
 }
 
 /** 解析結果を捨てる。開いていたデバイスもここで閉じる。 */

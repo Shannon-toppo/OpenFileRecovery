@@ -10,7 +10,8 @@ use ofr_carve::{CarveOptions, CarveReport, CarvedFile, Carver, FileFormat};
 use crate::Outcome;
 use crate::format;
 use crate::source::{
-    check_destination, check_source_selectable, install_cancel_handler, open_source, parse_size,
+    self, check_destination, check_source_selectable, install_cancel_handler, open_source,
+    parse_size,
 };
 
 /// `ofr carve` の引数。
@@ -58,9 +59,14 @@ pub struct CarveArgs {
     #[arg(long)]
     pub report: Option<PathBuf>,
 
-    /// 開始前にデバイスをアンマウントする(macOS の `diskutil unmountDisk`)。
+    /// 開始前にデバイスをアンマウントする(macOS は `diskutil unmountDisk`、
+    /// Windows はボリュームをロックして外す)。
     #[arg(long)]
     pub unmount: bool,
+
+    /// アンマウントできないボリュームがあっても、尋ねずに続ける。
+    #[arg(long, requires = "unmount")]
+    pub allow_mounted: bool,
 }
 
 /// カービングを実行する。
@@ -76,10 +82,12 @@ pub fn run(args: CarveArgs) -> Result<Outcome, Box<dyn std::error::Error>> {
         check_destination(&info.id, &args.output)?;
     }
 
-    if args.unmount {
-        println!("{} をアンマウントする...", info.id);
-        ofr_device::unmount_device(&info.id)?;
-    }
+    // 作業が終わるまで持っておく。Windows では落とすとボリュームが再マウントされる。
+    let _unmounted = if args.unmount {
+        Some(source::unmount(&info.id, args.allow_mounted)?)
+    } else {
+        None
+    };
 
     let options = build_options(&args)?;
     let tty = std::io::stderr().is_terminal();

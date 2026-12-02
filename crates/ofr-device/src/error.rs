@@ -135,7 +135,7 @@ pub enum DeviceError {
 
     /// デバイスが他プロセス/OS に掴まれていて開けない。
     #[error(
-        "{path} は使用中で開けません(macOSでは`diskutil unmountDisk`でアンマウントしてください)"
+        "{path} は使用中で開けません(開始前にアンマウントする設定 / `--unmount` を有効にして実行し直してください)"
     )]
     Busy {
         /// 開こうとしたパス。

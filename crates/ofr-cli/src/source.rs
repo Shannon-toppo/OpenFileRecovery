@@ -6,6 +6,7 @@
 //! ここに残っているのは CLI の引数型との橋渡しだけ。
 
 use std::error::Error;
+use std::io::{IsTerminal, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -70,6 +71,71 @@ pub fn open_filesystem(
     kind: FsKind,
 ) -> Result<Box<dyn FileSystem + '_>, Box<dyn Error>> {
     Ok(ofr_core::source::open_filesystem(region, kind)?)
+}
+
+/// 開始前のアンマウント。返り値は作業が終わるまで持っておくこと
+/// (Windows では落とすとロックが外れて再マウントされる)。
+///
+/// 外せないボリュームがあれば警告を出し、`allow_mounted` か、端末での了承が
+/// あれば続ける。どちらもなければエラーにする。
+pub fn unmount(id: &str, allow_mounted: bool) -> Result<ofr_device::Unmounted, Box<dyn Error>> {
+    println!("{id} をアンマウントする...");
+    let unmounted = ofr_device::unmount_device(id)?;
+    if unmounted.is_complete() {
+        return Ok(unmounted);
+    }
+
+    let mut err = std::io::stderr();
+    let _ = writeln!(err, "警告: 次のボリュームを外せなかった。");
+    for f in &unmounted.failed {
+        let _ = writeln!(err, "  {f}");
+    }
+    let _ = writeln!(
+        err,
+        "マウントされたままでも読み込みはできるが、作業中に Windows やほかのプログラムが
+         このドライブへ書き込むおそれがある。そのドライブを開いているエクスプローラの
+         ウィンドウやプログラムを閉じてからやり直すのが安全。"
+    );
+    if allow_mounted {
+        let _ = writeln!(
+            err,
+            "--allow-mounted が指定されているので、このまま続ける。"
+        );
+        return Ok(unmounted);
+    }
+    if std::io::stdin().is_terminal() {
+        let _ = write!(err, "このまま続けるか? [y/N] ");
+        let _ = err.flush();
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        if matches!(answer.trim(), "y" | "Y" | "yes" | "YES") {
+            return Ok(unmounted);
+        }
+        return Err("中断した(復旧元には何も書き込んでいない)".into());
+    }
+    Err("ボリュームを外せなかったので中断した。このまま続けるなら --allow-mounted を付ける".into())
+}
+
+/// 挿し直したメディアを外し直す。途中で尋ねられないので、外せなくても警告だけ出す。
+pub fn unmount_after_replug(id: &str) -> Option<ofr_device::Unmounted> {
+    let mut err = std::io::stderr();
+    match ofr_device::unmount_device(id) {
+        Ok(u) => {
+            if !u.is_complete() {
+                let failed: Vec<String> = u.failed.iter().map(ToString::to_string).collect();
+                let _ = writeln!(
+                    err,
+                    "  警告: 挿し直した後、{} を外せなかった。このまま続ける。",
+                    failed.join(", ")
+                );
+            }
+            Some(u)
+        }
+        Err(e) => {
+            let _ = writeln!(err, "  警告: 挿し直した後のアンマウントに失敗した: {e}");
+            None
+        }
+    }
 }
 
 /// Ctrl-C でキャンセルフラグを立てる。

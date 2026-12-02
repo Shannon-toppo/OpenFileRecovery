@@ -26,10 +26,12 @@ pub(crate) fn run(ctx: &JobCtx, req: CarveRequest) -> Result<(Outcome, JobResult
     source::check_destination(&info.id, &req.output)?;
     super::warn_if_live_device(ctx, &*device);
 
-    if req.unmount {
-        ctx.note(NoteLevel::Info, format!("{} をアンマウントする", info.id));
-        ofr_device::unmount_device(&info.id)?;
-    }
+    // 作業が終わるまで持っておく。Windows では落とすとボリュームが再マウントされる。
+    let _unmounted = if req.unmount {
+        Some(super::unmount(ctx, &info.id, req.allow_mounted)?)
+    } else {
+        None
+    };
 
     let formats = if req.formats.is_empty() {
         None

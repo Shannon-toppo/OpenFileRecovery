@@ -116,6 +116,7 @@
           output: carveOutput,
           align,
           formats,
+          unmount: unmount && !app.source?.isImage,
         };
         break;
       default:
@@ -179,6 +180,7 @@
           <input type="checkbox" bind:checked={unmount} />
           <span>{$t("image.unmount")}</span>
         </label>
+        <span class="muted" style="font-size: 12px">{$t("image.unmountHint")}</span>
       </div>
     </div>
   {:else if app.mode === "copy"}
@@ -246,6 +248,13 @@
           {/each}
         </div>
       </div>
+      {#if !app.source?.isImage}
+        <label class="row">
+          <input type="checkbox" bind:checked={unmount} />
+          <span>{$t("image.unmount")}</span>
+        </label>
+        <span class="muted" style="font-size: 12px">{$t("image.unmountHint")}</span>
+      {/if}
       <span class="muted">{$t("carve.noNames")}</span>
     </div>
   {:else}
