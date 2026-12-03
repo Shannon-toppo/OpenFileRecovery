@@ -32,10 +32,12 @@ pub(crate) fn run(ctx: &JobCtx, req: ImageRequest) -> Result<(Outcome, JobResult
     // 6章 2項: 出力先が復旧元と同じデバイス上にあってはいけない。
     source::check_destination(&info.id, &req.output)?;
 
-    if req.unmount {
-        ctx.note(NoteLevel::Info, format!("{} をアンマウントする", info.id));
-        ofr_device::unmount_device(&info.id)?;
-    }
+    // 作業が終わるまで持っておく。Windows では落とすとボリュームが再マウントされる。
+    let _unmounted = if req.unmount {
+        Some(super::unmount(ctx, &info.id, req.allow_mounted)?)
+    } else {
+        None
+    };
 
     let map_path: PathBuf = req
         .mapfile
@@ -143,6 +145,9 @@ pub(crate) fn run(ctx: &JobCtx, req: ImageRequest) -> Result<(Outcome, JobResult
         let waiter = ctx.clone();
         let identity = info.clone();
         let wait_timeout = Duration::from_secs_f64(req.wait_timeout_secs.max(0.0));
+        let unmount = req.unmount;
+        // 挿し直したメディアは OS が自動でマウントし直すので、外し直したものをここで持つ。
+        let mut remounted: Vec<ofr_device::Unmounted> = Vec::new();
         imager = imager.with_stall_handler(move |stall| {
             waiter.note(
                 NoteLevel::Warn,
@@ -168,6 +173,29 @@ pub(crate) fn run(ctx: &JobCtx, req: ImageRequest) -> Result<(Outcome, JobResult
                     _ => {}
                 },
             );
+            if let Some(id) = &back
+                && unmount
+            {
+                // 途中で利用者に尋ねることはできないので、外せなくても警告だけで続ける。
+                // 前のロックは抜いた時点で無効になっている。
+                remounted.clear();
+                match ofr_device::unmount_device(id) {
+                    Ok(u) => {
+                        if !u.is_complete() {
+                            let failed: Vec<String> = u.failed.iter().map(ToString::to_string).collect();
+                            waiter.note(
+                                NoteLevel::Warn,
+                                format!("挿し直した後、{} を外せませんでした。このまま続けます。", failed.join(", ")),
+                            );
+                        }
+                        remounted.push(u);
+                    }
+                    Err(e) => waiter.note(
+                        NoteLevel::Warn,
+                        format!("挿し直した後のアンマウントに失敗しました: {e}"),
+                    ),
+                }
+            }
             if back.is_some() {
                 StallAction::Resume
             } else {

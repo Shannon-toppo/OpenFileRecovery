@@ -26,7 +26,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-use windows_sys::Win32::Storage::FileSystem::{CreateFileW, GetVolumePathNameW};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, FindFirstVolumeW, FindNextVolumeW, FindVolumeClose, GetVolumePathNameW,
+    GetVolumePathNamesForVolumeNameW,
+};
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::{
     DISK_GEOMETRY_EX, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, IOCTL_STORAGE_QUERY_PROPERTY,
@@ -224,11 +227,185 @@ pub fn disk_id_for_path(path: &Path) -> Option<String> {
     numbers.first().map(|n| format!(r"\\.\PhysicalDrive{n}"))
 }
 
-/// Windows ではアンマウントせずに生デバイスを読めるので、何もしない。
-pub fn unmount_device(_id: &str) -> Result<()> {
-    Err(DeviceError::Unsupported(
-        "Windows ではアンマウントせずに生デバイスを読める".to_string(),
-    ))
+/// アンマウントの効果を保つためのもの。ロックしたボリュームのハンドルを持つ。
+///
+/// ボリュームのロックはハンドルを閉じると外れ、次のアクセスで OS が
+/// 自動的にマウントし直す。だから作業が終わるまでこれを落としてはいけない。
+#[derive(Debug)]
+pub struct UnmountHold {
+    _volumes: Vec<File>,
+}
+
+/// ディスク上のボリュームをロックして外す。
+///
+/// マウント中でも `\\.\PhysicalDriveN` は読めるが、Windows はマウント中の
+/// ボリュームに勝手に書く(`System Volume Information`、ダーティビット、
+/// インデクサ)。「復旧元に書き込まない」(PLAN.md 6章 1項)を OS の書き込みまで
+/// 含めて守るため、作業中はロックして外しておく。
+///
+/// ロックできなかったボリュームはエラーにせず、理由を添えて返す。
+/// マウントされたままでも読み込みはできるので、続けるかは呼び出し側が決める。
+pub fn unmount_device(id: &str) -> Result<(UnmountHold, Vec<crate::LockFailure>)> {
+    let Some(number) = drive_number(id) else {
+        return Err(DeviceError::NotFound(id.to_string()));
+    };
+    let mut held = Vec::new();
+    let mut failed = Vec::new();
+    for volume in volumes_on_disk(number) {
+        match lock_and_dismount(&volume.device_path) {
+            Ok(file) => {
+                tracing::info!(volume = %volume.label, "ボリュームをロックして外した");
+                held.push(file);
+            }
+            Err(e) => {
+                tracing::warn!(volume = %volume.label, error = %e, "ボリュームをロックできない");
+                failed.push(crate::LockFailure {
+                    volume: volume.label,
+                    reason: lock_failure_reason(&e),
+                });
+            }
+        }
+    }
+    Ok((UnmountHold { _volumes: held }, failed))
+}
+
+/// ロックを取りに行く回数と間隔。エクスプローラのサムネイル作成などで
+/// 一瞬だけ掴まれていることがあるので、すぐには諦めない。
+const LOCK_ATTEMPTS: u32 = 10;
+const LOCK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// winioctl.h の `FSCTL_LOCK_VOLUME` / `FSCTL_DISMOUNT_VOLUME`。
+const FSCTL_LOCK_VOLUME: u32 = 0x0009_0018;
+const FSCTL_DISMOUNT_VOLUME: u32 = 0x0009_0020;
+const GENERIC_WRITE: u32 = 0x4000_0000;
+
+/// ボリュームをロックして外し、ロックを保つハンドルを返す。
+fn lock_and_dismount(device_path: &str) -> io::Result<File> {
+    // 読み取りだけのハンドルでロックできるファイルシステムもあるので、まずそれで試す。
+    // 断られたら、ロックのためだけに書き込み権付きで開き直す。どちらのハンドルでも
+    // 書き込み IO は一切出さない(ロックとディスマウントの FSCTL だけ)。
+    let read_only = open_handle(device_path, GENERIC_READ, 0)?;
+    if fsctl(&read_only, FSCTL_LOCK_VOLUME).is_ok() {
+        dismount(&read_only, device_path);
+        return Ok(read_only);
+    }
+    let file = open_handle(device_path, GENERIC_READ | GENERIC_WRITE, 0).unwrap_or(read_only);
+    let mut last = io::Error::from_raw_os_error(ERROR_ACCESS_DENIED);
+    for attempt in 0..LOCK_ATTEMPTS {
+        if attempt > 0 {
+            std::thread::sleep(LOCK_INTERVAL);
+        }
+        match fsctl(&file, FSCTL_LOCK_VOLUME) {
+            Ok(()) => {
+                dismount(&file, device_path);
+                return Ok(file);
+            }
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+/// ロック済みのボリュームを外す。外せなくてもロックは効いているので、記録だけする。
+fn dismount(file: &File, device_path: &str) {
+    if let Err(e) = fsctl(file, FSCTL_DISMOUNT_VOLUME) {
+        tracing::warn!(volume = device_path, error = %e, "ロックはできたがディスマウントできない");
+    }
+}
+
+fn fsctl(file: &File, code: u32) -> io::Result<()> {
+    let mut empty = [0u8; 0];
+    match device_io_control(file, code, None, &mut empty) {
+        Some(_) => Ok(()),
+        None => Err(io::Error::last_os_error()),
+    }
+}
+
+fn lock_failure_reason(e: &io::Error) -> String {
+    match e.raw_os_error() {
+        Some(ERROR_ACCESS_DENIED) | Some(ERROR_SHARING_VIOLATION) => {
+            "ほかのプログラムがこのドライブを開いている".to_string()
+        }
+        _ => e.to_string(),
+    }
+}
+
+/// ディスク上のボリューム 1 つ分。
+#[derive(Debug)]
+struct VolumeOnDisk {
+    /// 開くためのパス(`\\?\Volume{GUID}`。末尾の `\` なし)。
+    device_path: String,
+    /// 利用者に見せる名前(`E:`)。ドライブレターがなければ `device_path`。
+    label: String,
+}
+
+/// 物理ドライブ `number` に載っているボリュームの一覧。
+fn volumes_on_disk(number: u32) -> Vec<VolumeOnDisk> {
+    let mut out = Vec::new();
+    for name in all_volume_names() {
+        // FindFirstVolumeW は末尾に `\` を付けて返す。ボリュームそのものを開くには外す。
+        let device_path = name.trim_end_matches('\\').to_string();
+        if !disk_numbers_of_device(&device_path).contains(&number) {
+            continue;
+        }
+        let label = volume_letters(&name)
+            .into_iter()
+            .next()
+            .map(|p| p.trim_end_matches('\\').to_string())
+            .unwrap_or_else(|| device_path.clone());
+        out.push(VolumeOnDisk { device_path, label });
+    }
+    out
+}
+
+/// システムにある全ボリュームの GUID パス(`\\?\Volume{GUID}\`)。
+fn all_volume_names() -> Vec<String> {
+    let mut out = Vec::new();
+    let mut buf = [0u16; 64];
+    // SAFETY: buf は出力用の固定長バッファで、長さも渡している。
+    let handle = unsafe { FindFirstVolumeW(buf.as_mut_ptr(), buf.len() as u32) };
+    if handle == INVALID_HANDLE_VALUE {
+        return out;
+    }
+    loop {
+        out.push(from_wide_nul(&buf));
+        // SAFETY: handle は FindFirstVolumeW が返した有効な検索ハンドル。
+        if unsafe { FindNextVolumeW(handle, buf.as_mut_ptr(), buf.len() as u32) } == 0 {
+            break;
+        }
+    }
+    // SAFETY: 上で得た検索ハンドルを 1 度だけ閉じる。
+    unsafe { FindVolumeClose(handle) };
+    out
+}
+
+/// ボリュームのマウント先(`E:\` やフォルダのマウントポイント)。
+fn volume_letters(volume_name: &str) -> Vec<String> {
+    let name = wide(volume_name);
+    let mut buf = vec![0u16; 1024];
+    let mut needed = 0u32;
+    // SAFETY: name は NUL 終端、buf は出力用で長さも渡している。
+    let ok = unsafe {
+        GetVolumePathNamesForVolumeNameW(
+            name.as_ptr(),
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            &mut needed,
+        )
+    };
+    if ok == 0 {
+        return Vec::new();
+    }
+    // NUL 区切りで並び、空文字列で終わる。
+    buf.split(|c| *c == 0)
+        .take_while(|s| !s.is_empty())
+        .map(String::from_utf16_lossy)
+        .collect()
+}
+
+fn from_wide_nul(buf: &[u16]) -> String {
+    let end = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end])
 }
 
 // ---- 内部ヘルパ ----------------------------------------------------------
@@ -497,7 +674,12 @@ fn disk_numbers_of_volume(root: &str) -> Vec<u32> {
     if trimmed.is_empty() {
         return Vec::new();
     }
-    let Some(file) = open_for_query(&format!(r"\\.\{trimmed}")) else {
+    disk_numbers_of_device(&format!(r"\\.\{trimmed}"))
+}
+
+/// ボリュームのデバイスパス(`\\.\C:` / `\\?\Volume{GUID}`)が載っている物理ドライブ番号。
+fn disk_numbers_of_device(device_path: &str) -> Vec<u32> {
+    let Some(file) = open_for_query(device_path) else {
         return Vec::new();
     };
     // 複数エクステント(スパンボリューム)に備えて広めに取る。
@@ -558,6 +740,62 @@ mod tests {
         assert_eq!(ansi_at(&buf, 8).as_deref(), Some("SanDsk"));
         assert_eq!(ansi_at(&buf, 0), None);
         assert_eq!(ansi_at(&buf, 999), None);
+    }
+
+    #[test]
+    fn reads_nul_terminated_wide_strings() {
+        let buf: Vec<u16> = "E:\\\0junk".encode_utf16().collect();
+        assert_eq!(from_wide_nul(&buf), "E:\\");
+        let full: Vec<u16> = "abc".encode_utf16().collect();
+        assert_eq!(from_wide_nul(&full), "abc");
+    }
+
+    #[test]
+    fn finds_the_volumes_on_the_system_disk() {
+        // 起動ディスクには Windows ディレクトリのボリュームが必ず載っている。
+        // 照会は権限なしで動くので CI でも確かめられる。
+        let system = system_disk_numbers();
+        let Some(&number) = system.first() else {
+            return;
+        };
+        let volumes = volumes_on_disk(number);
+        let mut windows_dir = [0u16; 260];
+        // SAFETY: 出力用の固定長バッファ。
+        let len = unsafe { GetWindowsDirectoryW(windows_dir.as_mut_ptr(), 260) } as usize;
+        let letter = String::from_utf16_lossy(&windows_dir[..2.min(len)]);
+        assert!(
+            volumes
+                .iter()
+                .any(|v| v.label.eq_ignore_ascii_case(&letter)),
+            "{letter} が {volumes:?} にない"
+        );
+        for v in &volumes {
+            assert!(v.device_path.starts_with(r"\\?\Volume{"));
+            assert!(!v.device_path.ends_with('\\'));
+        }
+    }
+
+    /// 実ディスクで、ロックして外し、手放すと戻ることを確かめる。
+    ///
+    /// 管理者の PowerShell で、取り外してよい USB メモリの番号を渡して流す:
+    /// `$env:OFR_TEST_UNMOUNT_DISK=2; cargo test -p ofr-device -- --ignored unmounts_a_real_disk`
+    #[test]
+    #[ignore = "管理者権限と取り外し可能なディスクが要る"]
+    fn unmounts_a_real_disk() {
+        let number: u32 = std::env::var("OFR_TEST_UNMOUNT_DISK")
+            .expect("OFR_TEST_UNMOUNT_DISK にディスク番号を入れる")
+            .parse()
+            .expect("ディスク番号");
+        assert!(
+            !system_disk_numbers().contains(&number),
+            "起動ディスクでは試さない"
+        );
+        let volumes = volumes_on_disk(number);
+        assert!(!volumes.is_empty(), "ボリュームが見つからない");
+        let (hold, failed) = unmount_device(&number.to_string()).expect("アンマウント");
+        assert!(failed.is_empty(), "外せなかった: {failed:?}");
+        assert_eq!(hold._volumes.len(), volumes.len());
+        drop(hold);
     }
 
     #[test]

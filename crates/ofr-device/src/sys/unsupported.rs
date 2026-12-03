@@ -28,8 +28,12 @@ pub fn disk_id_for_path(_path: &Path) -> Option<String> {
     None
 }
 
+/// アンマウントの効果を保つためのもの。このプラットフォームでは中身がない。
+#[derive(Debug)]
+pub struct UnmountHold;
+
 /// このプラットフォームではアンマウントできない。
-pub fn unmount_device(_id: &str) -> Result<()> {
+pub fn unmount_device(_id: &str) -> Result<(UnmountHold, Vec<crate::LockFailure>)> {
     Err(unsupported())
 }
 

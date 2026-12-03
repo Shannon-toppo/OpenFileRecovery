@@ -104,9 +104,14 @@ pub struct CopyArgs {
     #[arg(long, conflicts_with = "report")]
     pub no_report: bool,
 
-    /// 開始前にデバイスをアンマウントする(macOS の `diskutil unmountDisk`)。
+    /// 開始前にデバイスをアンマウントする(macOS は `diskutil unmountDisk`、
+    /// Windows はボリュームをロックして外す)。
     #[arg(long)]
     pub unmount: bool,
+
+    /// アンマウントできないボリュームがあっても、尋ねずに続ける。
+    #[arg(long, requires = "unmount")]
+    pub allow_mounted: bool,
 }
 
 /// コピーを実行する。
@@ -147,10 +152,12 @@ fn run_raw(args: &CopyArgs) -> Result<Outcome, Box<dyn Error>> {
         source::check_destination(&info.id, &args.dest)?;
     }
 
-    if args.unmount {
-        println!("{} をアンマウントする...", info.id);
-        ofr_device::unmount_device(&info.id)?;
-    }
+    // 作業が終わるまで持っておく。Windows では落とすとボリュームが再マウントされる。
+    let _unmounted = if args.unmount {
+        Some(source::unmount(&info.id, args.allow_mounted)?)
+    } else {
+        None
+    };
 
     let offset = match &args.offset {
         Some(text) => Some(source::parse_size(text)?),

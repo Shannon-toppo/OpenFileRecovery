@@ -173,9 +173,15 @@ pub struct ImageRequest {
     /// 抜き差しを待つ時間の上限(秒)。
     #[serde(default = "default_wait_secs")]
     pub wait_timeout_secs: f64,
-    /// 開始前にアンマウントするか(macOS)。
+    /// 開始前にアンマウントするか。
     #[serde(default)]
     pub unmount: bool,
+    /// アンマウントできなかったボリュームがあっても続けるか(Windows のロック失敗)。
+    ///
+    /// GUI はまず `false` で送り、[`crate::ErrorCode::VolumeLocked`] が返ったら
+    /// 警告を出して了承を得てから、これを立てて送り直す。
+    #[serde(default)]
+    pub allow_mounted: bool,
     /// 再開できない既存イメージへの上書きを許すか。
     ///
     /// GUI は既存ファイルを見つけたら確認ダイアログを出し、了承を得てから
@@ -253,9 +259,12 @@ pub struct CarveRequest {
     /// 終端を確定できなかったファイルも出力するか。
     #[serde(default = "yes")]
     pub include_truncated: bool,
-    /// 開始前にアンマウントするか(macOS)。
+    /// 開始前にアンマウントするか。
     #[serde(default)]
     pub unmount: bool,
+    /// アンマウントできなかったボリュームがあっても続けるか([`ImageRequest::allow_mounted`])。
+    #[serde(default)]
+    pub allow_mounted: bool,
 }
 
 /// 構造保持コピー(PLAN.md 5.5)。

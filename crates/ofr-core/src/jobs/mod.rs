@@ -84,6 +84,40 @@ pub(crate) fn run(ctx: &JobCtx, request: crate::job::JobRequest) -> Result<(Outc
     }
 }
 
+/// 開始前のアンマウント。返り値は作業が終わるまで持っておくこと
+/// (Windows では落とすとロックが外れて再マウントされる)。
+///
+/// 外せないボリュームがあれば、`allow_mounted` が立っていない限り
+/// [`CoreError::VolumeLocked`](crate::error::CoreError::VolumeLocked) で止める。
+/// GUI はそれを見て警告を出し、了承を得てから立てて送り直す。
+pub(crate) fn unmount(
+    ctx: &JobCtx,
+    device: &str,
+    allow_mounted: bool,
+) -> crate::error::Result<ofr_device::Unmounted> {
+    ctx.note(NoteLevel::Info, format!("{device} をアンマウントする"));
+    let unmounted = ofr_device::unmount_device(device)?;
+    if unmounted.is_complete() {
+        return Ok(unmounted);
+    }
+    let volumes: Vec<String> = unmounted.failed.iter().map(ToString::to_string).collect();
+    if !allow_mounted {
+        // ここで返すと unmounted が落ちて、ロックできた分も外れる(元に戻る)。
+        return Err(crate::error::CoreError::VolumeLocked {
+            device: device.to_string(),
+            volumes,
+        });
+    }
+    ctx.note(
+        NoteLevel::Warn,
+        format!(
+            "{} を外せないまま続けます。作業が終わるまで、このドライブのファイルを開いたり、             「フォーマットしますか」に応じたりしないでください。",
+            volumes.join(", ")
+        ),
+    );
+    Ok(unmounted)
+}
+
 /// 壊れかけメディアを直接触ることへの注意(PLAN.md 6章 4項)。
 ///
 /// GUI は「まずイメージを取ってから解析」を標準フローとして誘導するが、

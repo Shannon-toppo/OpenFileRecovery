@@ -12,6 +12,7 @@ export type ErrorCode =
   | "busy"
   | "notFound"
   | "noFilesystem"
+  | "volumeLocked"
   | "badRequest"
   | "io"
   | "other";
@@ -309,6 +310,8 @@ export type JobRequest =
       /** 抜き差しを待つ上限秒数。既定は 300。 */
       waitTimeoutSecs?: number;
       unmount?: boolean;
+      /** アンマウントできないボリュームがあっても続けるか。警告への了承後に立てる。 */
+      allowMounted?: boolean;
       overwrite?: boolean;
     }
   | {
@@ -339,6 +342,7 @@ export type JobRequest =
       end?: number;
       includeTruncated?: boolean;
       unmount?: boolean;
+      allowMounted?: boolean;
     }
   | {
       kind: "copy";

@@ -28,6 +28,11 @@ pub enum ErrorCode {
     SameDevice,
     /// デバイスが使用中で開けない。アンマウントが要る。
     Busy,
+    /// アンマウント(Windows ではボリュームのロック)ができなかった。
+    ///
+    /// マウントされたままでも読み込みはできるので、GUI は警告を出して
+    /// 「このまま続ける / やめる」を選ばせる。
+    VolumeLocked,
     /// 指定されたデバイス / ファイルが見つからない。
     NotFound,
     /// FAT32 / exFAT のボリュームが見つからない。
@@ -106,6 +111,18 @@ pub enum CoreError {
     #[error("{0}")]
     BadRequest(String),
 
+    /// アンマウントできなかったボリュームがある。
+    #[error(
+        "{device} のボリューム {} を外せませんでした。マウントされたままでも読み込みはできますが、         作業中に Windows やほかのプログラムがこのドライブへ書き込むおそれがあります",
+        .volumes.join(", ")
+    )]
+    VolumeLocked {
+        /// 復旧元のデバイス ID。
+        device: String,
+        /// 外せなかったボリュームと理由(`E: (ほかのプログラムが…)`)。
+        volumes: Vec<String>,
+    },
+
     /// 参照されたセッションがない(GUI の状態がずれている)。
     #[error("解析結果が見つかりません (セッション{0})。もう一度スキャンしてください")]
     NoSession(u64),
@@ -126,6 +143,7 @@ impl CoreError {
             CoreError::SystemDisk(_) => ErrorCode::SystemDisk,
             CoreError::SameDevice { .. } => ErrorCode::SameDevice,
             CoreError::NoFilesystem { .. } => ErrorCode::NoFilesystem,
+            CoreError::VolumeLocked { .. } => ErrorCode::VolumeLocked,
             CoreError::BadRequest(_) | CoreError::NoSession(_) => ErrorCode::BadRequest,
             _ => ErrorCode::Other,
         }
@@ -145,5 +163,27 @@ impl CoreError {
             source = std::error::Error::source(s);
         }
         text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volume_lock_failures_are_reported_as_their_own_code() {
+        let e = CoreError::VolumeLocked {
+            device: r"\.\PhysicalDrive2".to_string(),
+            volumes: vec!["E: (ほかのプログラムがこのドライブを開いている)".to_string()],
+        };
+        // GUI はこのコードを見て、エラーではなく「続ける / やめる」の確認を出す。
+        assert_eq!(e.code(), ErrorCode::VolumeLocked);
+        assert_eq!(
+            serde_json::to_value(e.code()).unwrap(),
+            serde_json::json!("volumeLocked")
+        );
+        let message = e.to_string();
+        assert!(message.contains(r"\.\PhysicalDrive2"));
+        assert!(message.contains("E: ("));
     }
 }

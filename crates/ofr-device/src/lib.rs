@@ -145,10 +145,50 @@ pub fn disk_id_for_path(path: &std::path::Path) -> Option<String> {
     sys::platform::disk_id_for_path(path)
 }
 
-/// デバイスをアンマウントする。
+/// デバイスをアンマウントする。**必ずユーザーの確認を取ってから呼ぶこと**。
 ///
-/// macOS は `diskutil unmountDisk`。Windows は不要なので
-/// [`DeviceError::Unsupported`] を返す。**必ずユーザーの確認を取ってから呼ぶこと**。
-pub fn unmount_device(id: &str) -> Result<()> {
-    sys::platform::unmount_device(id)
+/// - macOS は `diskutil unmountDisk`。失敗したらエラーを返す。
+/// - Windows はディスク上の各ボリュームを `FSCTL_LOCK_VOLUME` でロックし、
+///   `FSCTL_DISMOUNT_VOLUME` で外す。ロックは**ハンドルを閉じると外れて再マウント
+///   される**ので、返り値の [`Unmounted`] を作業が終わるまで持っておくこと。
+///   ほかのプログラムが開いているなどでロックできなかったボリュームは
+///   [`Unmounted::failed`] に入る(エラーにはしない)。マウントされたままでも
+///   読み込みはできるので、続けるかどうかは呼び出し側が決める。
+pub fn unmount_device(id: &str) -> Result<Unmounted> {
+    let (hold, failed) = sys::platform::unmount_device(id)?;
+    Ok(Unmounted {
+        failed,
+        _hold: hold,
+    })
+}
+
+/// [`unmount_device`] の結果。落とすとアンマウントの効果が切れる OS がある(Windows)。
+#[derive(Debug)]
+#[must_use = "落とすと Windows ではロックが外れてボリュームが再マウントされる"]
+pub struct Unmounted {
+    /// 外せなかったボリューム。空なら全部外せた。
+    pub failed: Vec<LockFailure>,
+    _hold: sys::platform::UnmountHold,
+}
+
+impl Unmounted {
+    /// 全部のボリュームを外せたか。
+    pub fn is_complete(&self) -> bool {
+        self.failed.is_empty()
+    }
+}
+
+/// 外せなかったボリューム 1 つ分。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockFailure {
+    /// 利用者に見せる名前(`E:` など。ドライブレターがなければボリューム GUID パス)。
+    pub volume: String,
+    /// 外せなかった理由。
+    pub reason: String,
+}
+
+impl std::fmt::Display for LockFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ({})", self.volume, self.reason)
+    }
 }
