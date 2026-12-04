@@ -104,15 +104,25 @@ pub fn check_destination(source_id: &str, dest: &Path) -> Result<()> {
     Ok(())
 }
 
-/// デバイス ID の同一判定。`/dev/disk4` と `disk4` のような表記揺れを吸収する。
+/// デバイス ID の同一判定。表記揺れを吸収する。
+///
+/// - macOS: `/dev/disk4` / `/dev/rdisk4` / `disk4`
+/// - Windows: `\\.\PhysicalDrive2` / `\\.\PHYSICALDRIVE2` / `PhysicalDrive2` / `2`
+///   (CLI はドライブ番号だけの指定も受け付ける)
 pub fn same_device(a: &str, b: &str) -> bool {
     fn key(s: &str) -> String {
-        s.trim_start_matches(r"\\.\")
+        let s = s
+            .trim_start_matches(r"\\.\")
             .rsplit('/')
             .next()
             .unwrap_or(s)
             .trim_start_matches('r')
-            .to_ascii_lowercase()
+            .to_ascii_lowercase();
+        // 番号だけなら Windows の物理ドライブ番号として読む。
+        match s.parse::<u32>() {
+            Ok(n) if s.bytes().all(|b| b.is_ascii_digit()) => format!("physicaldrive{n}"),
+            _ => s,
+        }
     }
     key(a) == key(b)
 }
@@ -319,5 +329,21 @@ mod tests {
         assert!(same_device("/dev/disk4", "/dev/rdisk4"));
         assert!(same_device(r"\\.\PhysicalDrive2", "PhysicalDrive2"));
         assert!(!same_device("/dev/disk4", "/dev/disk5"));
+    }
+
+    #[test]
+    fn compares_windows_device_ids_loosely() {
+        // disk_id_for_path は `\\.\PhysicalDriveN` を返す。CLI は番号だけも受け付ける。
+        let id = r"\\.\PhysicalDrive2";
+        assert!(same_device(id, r"\\.\PHYSICALDRIVE2"));
+        assert!(same_device(id, "physicaldrive2"));
+        assert!(same_device(id, "2"));
+        assert!(same_device("2", id));
+        assert!(same_device(id, "02"));
+        assert!(!same_device(id, "3"));
+        assert!(!same_device(id, r"\\.\PhysicalDrive12"));
+        assert!(!same_device(r"\\.\PhysicalDrive1", "12"));
+        // macOS の表記と取り違えない。
+        assert!(!same_device("2", "/dev/disk2"));
     }
 }

@@ -49,7 +49,7 @@ impl From<ExistingChoice> for ExistingFile {
 /// `ofr copy` の引数。
 #[derive(Debug, clap::Args)]
 pub struct CopyArgs {
-    /// 復旧元。マウント済みのフォルダ、デバイス ID、または取得済みイメージ。
+    /// 復旧元。マウント済みのフォルダ(`/Volumes/USB`, `E:\`)、デバイス ID、または取得済みイメージ。
     pub source: String,
 
     /// 宛先フォルダ。復旧元と同じデバイス上は指定できない。

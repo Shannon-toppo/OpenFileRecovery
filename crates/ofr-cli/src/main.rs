@@ -13,6 +13,16 @@
 //! ofr repair recovered/IMG_0042.jpg repaired/IMG_0042.jpg
 //! ```
 //!
+//! Windows では管理者の PowerShell / コマンドプロンプトから:
+//!
+//! ```text
+//! ofr list
+//! ofr image \\.\PhysicalDrive2 D:\Backup\usb.img
+//! ofr scan D:\Backup\usb.img
+//! ofr restore D:\Backup\usb.img D:\Backup\recovered
+//! ofr copy E:\ D:\Backup\mirror
+//! ```
+//!
 //! 生デバイスの読み込みには管理者 / root 権限が必要。
 
 #![deny(unsafe_code)]
@@ -50,6 +60,23 @@ pub enum Outcome {
     Incomplete,
 }
 
+/// `ofr --help` の末尾に出す使い方の例。デバイスの指し方が OS で違うので、動いている OS の例を出す
+/// (docs/windows-plan.md B-2)。
+#[cfg(windows)]
+const EXAMPLES: &str = r"例 (管理者の PowerShell / コマンドプロンプトで):
+  ofr list                                       デバイスとドライブレターを確かめる
+  ofr image \\.\PhysicalDrive2 D:\Backup\usb.img  まず丸ごと吸い出す
+  ofr scan D:\Backup\usb.img                     イメージを解析する
+  ofr restore D:\Backup\usb.img D:\Backup\out    選んだファイルを復元する
+  ofr copy E:\ D:\Backup\mirror                  マウントされたドライブをそのままコピーする";
+#[cfg(not(windows))]
+const EXAMPLES: &str = "例:
+  ofr list                                          デバイスを確かめる
+  sudo ofr image /dev/disk4 /Volumes/Backup/usb.img まず丸ごと吸い出す
+  ofr scan /Volumes/Backup/usb.img                  イメージを解析する
+  ofr restore /Volumes/Backup/usb.img /Volumes/Backup/out  選んだファイルを復元する
+  ofr copy /Volumes/USB /Volumes/Backup/mirror      マウントされたドライブをそのままコピーする";
+
 #[derive(Debug, Parser)]
 #[command(
     name = "ofr",
@@ -57,7 +84,8 @@ pub enum Outcome {
     about = "Open File Recovery: USB メモリ / SD カードのデータ復旧",
     long_about = "USB メモリと SD カードのデータ復旧ツール。\n\
                   復旧元デバイスへは一切書き込まない。\n\
-                  壊れかけたメディアは、まずイメージを取ってからイメージを解析すること。"
+                  壊れかけたメディアは、まずイメージを取ってからイメージを解析すること。",
+    after_help = EXAMPLES
 )]
 struct Cli {
     /// ログを詳しく出す(-v で debug、-vv で trace)。

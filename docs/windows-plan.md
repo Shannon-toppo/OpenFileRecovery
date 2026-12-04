@@ -84,6 +84,12 @@ macOS は既存の `diskutil` の結果から埋める。GUI の一覧と `ofr l
 
 ### B-2. 文言が macOS 寄り
 
+> **実装済み** (ブランチ `windows-text-and-paths`)。調べ直すと、`DeviceError::Busy`、`--unmount` の説明、
+> GUI の `image.unmount` はすでに OS を問わない書き方になっていた。残っていたのは次の 3 つで、これを直した。
+> `ofr --help` の末尾に、動いている OS に合わせた例を出す (Windows は `\\.\PhysicalDriveN` とドライブレター)。
+> Busy の案内は Windows では「そのドライブを開いているウィンドウやファイルを閉じる」を先に言う (`elevate::busy_hint`)。
+> `scan` / `copy` の引数説明にも Windows の表記を足した。
+
 - `DeviceError::Busy` のメッセージと `CoreError::hint` の Busy 案内が `diskutil unmountDisk` 前提
   (`ofr-device/src/error.rs:138`, `ofr-core/src/elevate.rs` 末尾)
 - CLI のヘルプ (`--unmount` の説明、`main.rs` 冒頭の例) が `/dev/disk4` と `/Volumes` だけ
@@ -120,6 +126,15 @@ manifest を埋めておくと、コンソール以外 (リダイレクト先の
 日本語の文字化けが減る。`embed-resource` 等で埋める。実害が確認できてからでよい。
 
 ### B-6. パス表記の確認
+
+> **実装済み** (ブランチ `windows-text-and-paths`)。確かめた結果は次のとおり。
+> - `\\?\` が利用者に見えていたのは 1 か所だった。`ofr-copy` の「宛先が復旧元の中にある」エラーで、
+>   正規化したパスをそのまま出していた。比較は正規化したまま行い、メッセージには指定どおりのパスを出すようにした。
+>   レポートに `canonicalize` の結果を書く経路はない
+> - `same_device` が番号だけの指定 (`2`) を `\\.\PhysicalDrive2` と同じと見ていなかった。CLI は `2` も
+>   受け付けるので、起動ディスクの事前チェックをすり抜けていた。ただし、デバイスを開いたあとの判定では弾いていた。
+>   番号だけの指定を物理ドライブ番号として読むようにし、大文字小文字の違いと合わせてテストを足した
+> - 300 文字を超える復元先へ書けることをテストで確かめた (`ofr-fs` の `writes_into_paths_longer_than_max_path`)
 
 - `fs::canonicalize` は Windows で `\\?\C:\...` を返す。比較はどちらも正規化しているので正しいが、
   レポート (`report.json` / `report.txt`) や画面に `\\?\` がそのまま出ていないか確認する。
@@ -189,7 +204,7 @@ PR の単位と順序。A を先に片付け、B-1 以降は独立している�
 |---|---|---|---|---|
 | 1 | アンマウント (Windows) | A-1。`unmount_device` をガード返しに変え、ボリュームのロック + ディスマウントを実装。A-2 の文言も | — | **済み** (PR #17。A-2 の Devices 画面の案内は 2 で入れた) |
 | 2 | ドライブレター | B-1。`DeviceInfo::mount_points`、CLI と GUI の表示 | — | **済み** (`windows-drive-letters`) |
-| 3 | 文言とパス | B-2, B-6。OS 別の案内、`same_device` と `\\?\` のテスト | 2 (例にレターを使うため) | 未着手 (`--unmount` の説明だけ両 OS 対応済み) |
+| 3 | 文言とパス | B-2, B-6。OS 別の案内、`same_device` と `\\?\` のテスト | 2 (例にレターを使うため) | **済み** (`windows-text-and-paths`) |
 | 4 | 配布 | C-1。CLI をリリースに添付、WebView2 の方針、README の手順 | — | 未着手 |
 | 5 | 実機確認 | 3.2 を通して README に記録。ここで見つかった不具合を潰す | 1〜4 | 未着手 |
 | 6 | 固まった読み込みの回収 | B-3。実機で効果を確かめてから既定にする | 5 (固まる個体での確認) | 未着手 |
