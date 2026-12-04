@@ -32,6 +32,7 @@ export interface DeviceDto {
   isSystemDisk: boolean;
   selectable: boolean;
   serial: string | null;
+  mountPoints: string[];
 }
 
 export interface PrivilegeDto {

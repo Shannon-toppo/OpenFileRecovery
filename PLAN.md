@@ -76,7 +76,7 @@ Open_File_Recovery/
 
 ### 5.1 ofr-device: 生デバイスアクセス
 
-- **Windows**: `CreateFileW("\\\\.\\PhysicalDriveN")` を `GENERIC_READ` のみで開く。`FILE_FLAG_NO_BUFFERING` を使うため読み込みはセクタ境界に整列させる(整列はこのクレート内で吸収し、上位には任意オフセットのreadを見せる)。デバイス列挙は SetupAPI または `IOCTL_STORAGE_GET_DEVICE_NUMBER` 系で行い、リムーバブルかどうか、サイズ、ボリュームレターを取得する(ボリュームレターは未実装。docs/windows-plan.md B-1)。管理者権限が必要なので、Tauri アプリは manifest で `requireAdministrator` を指定する。
+- **Windows**: `CreateFileW("\\\\.\\PhysicalDriveN")` を `GENERIC_READ` のみで開く。`FILE_FLAG_NO_BUFFERING` を使うため読み込みはセクタ境界に整列させる(整列はこのクレート内で吸収し、上位には任意オフセットのreadを見せる)。デバイス列挙は SetupAPI または `IOCTL_STORAGE_GET_DEVICE_NUMBER` 系で行い、リムーバブルかどうか、サイズ、ボリュームレターを取得する(ボリュームレターは `DeviceInfo::mount_points`。docs/windows-plan.md B-1)。管理者権限が必要なので、Tauri アプリは manifest で `requireAdministrator` を指定する。
   - 開始前のアンマウント(利用者が選んだとき): 対象ディスク上のボリュームを `FSCTL_LOCK_VOLUME` → `FSCTL_DISMOUNT_VOLUME` で外し、ジョブが終わるまでハンドルを持ち続ける(閉じるとロックが外れて再マウントされる)。読み取り専用のハンドルでロックできないときは、ロックのためだけにボリュームを `GENERIC_READ | GENERIC_WRITE` で開き直す。このハンドルでデータは書き込まない(6章 1項)。書き込み権限を取るのはこのロック用のハンドルだけで、復旧元の物理ドライブは `GENERIC_READ` のまま開く。詳細は docs/windows-plan.md A-1。
 - **macOS**: `/dev/rdiskN`(rawデバイス)を `O_RDONLY` で開く。マウント中は開けないので、スキャン開始前に `diskutil unmountDisk` を呼ぶ(ユーザーに確認してから)。root権限が必要になるため、GUI からは `osascript` の administrator privileges 経由でヘルパーを起動するか、初期実装では「sudo で CLI を実行」という案内でよい。権限まわりは Phase 1 で最小限、Phase 6 で仕上げる。
 - デバイス列挙には安全装置を入れる: システムディスク(OS起動ディスク)は一覧に出すが選択不可にする。

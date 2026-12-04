@@ -38,6 +38,8 @@ pub struct DeviceDto {
     pub selectable: bool,
     /// シリアル番号。
     pub serial: Option<String>,
+    /// マウント先(`E:` / `/Volumes/USB`)。マウントされていなければ空。
+    pub mount_points: Vec<String>,
 }
 
 impl From<&ofr_device::DeviceInfo> for DeviceDto {
@@ -52,6 +54,7 @@ impl From<&ofr_device::DeviceInfo> for DeviceDto {
             is_system_disk: d.is_system_disk,
             selectable: d.is_selectable_as_source(),
             serial: d.serial.clone(),
+            mount_points: d.mount_points.clone(),
         }
     }
 }

@@ -61,6 +61,12 @@ pub struct DeviceInfo {
     pub is_system_disk: bool,
     /// シリアル番号(取得できた場合)。
     pub serial: Option<String>,
+    /// ディスク上のボリュームのマウント先(Windows は `E:` などのドライブレター、
+    /// macOS は `/Volumes/USB` などのマウントポイント)。
+    ///
+    /// 利用者はディスクをこちらで覚えているので、`\\.\PhysicalDrive2` と製品名だけだと
+    /// 取り違えやすい(docs/windows-plan.md B-1)。マウントされていなければ空。
+    pub mount_points: Vec<String>,
 }
 
 impl DeviceInfo {
@@ -81,6 +87,7 @@ impl DeviceInfo {
             removable: false,
             is_system_disk: false,
             serial: None,
+            mount_points: Vec::new(),
         }
     }
 

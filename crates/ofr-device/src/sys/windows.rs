@@ -16,6 +16,7 @@
 // Win32 の FFI を使うのはこのモジュールだけ。
 #![allow(unsafe_code)]
 
+use std::collections::HashMap;
 use std::ffi::{OsStr, c_void};
 use std::fs::File;
 use std::io;
@@ -206,13 +207,52 @@ impl Device for WindowsDevice {
 /// (PLAN.md 5.1 / 6章 3項)。
 pub fn list_devices() -> Result<Vec<DeviceInfo>> {
     let system = system_disk_numbers();
+    let mut letters = mount_points_by_disk(all_volume_names().into_iter().map(|name| {
+        let disks = disk_numbers_of_device(name.trim_end_matches('\\'));
+        (volume_letters(&name), disks)
+    }));
     let mut out = Vec::new();
     for n in 0..MAX_PHYSICAL_DRIVES {
-        if let Some(info) = describe_drive(n, &system) {
+        if let Some(mut info) = describe_drive(n, &system) {
+            info.mount_points = letters.remove(&n).unwrap_or_default();
             out.push(info);
         }
     }
     Ok(out)
+}
+
+/// ボリュームごとの (マウント先, 載っているディスク番号) から、ディスクごとのマウント先を引く。
+///
+/// マウント先は `E:\` を `E:` のように末尾の `\` を落とし、ドライブレターを先、
+/// フォルダのマウントポイントを後にして並べる(docs/windows-plan.md B-1)。
+/// 複数のディスクにまたがるボリューム(スパン)は、どのディスクにも載せる。
+fn mount_points_by_disk(
+    volumes: impl IntoIterator<Item = (Vec<String>, Vec<u32>)>,
+) -> HashMap<u32, Vec<String>> {
+    let mut map: HashMap<u32, Vec<String>> = HashMap::new();
+    for (mounts, disks) in volumes {
+        for disk in disks {
+            let entry = map.entry(disk).or_default();
+            for m in &mounts {
+                let m = m.trim_end_matches('\\');
+                if !m.is_empty() && !entry.iter().any(|e| e.eq_ignore_ascii_case(m)) {
+                    entry.push(m.to_string());
+                }
+            }
+        }
+    }
+    for list in map.values_mut() {
+        // `E:` のような 2 文字のドライブレターを先に、残りは名前順。
+        list.sort_by_key(|m| (!is_drive_letter(m), m.to_ascii_uppercase()));
+    }
+    map.retain(|_, list| !list.is_empty());
+    map
+}
+
+/// `E:` の形か。
+fn is_drive_letter(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
 }
 
 /// デバイスを開く。`id` は [`list_devices`] が返す `DeviceInfo::id`。
@@ -740,6 +780,58 @@ mod tests {
         assert_eq!(ansi_at(&buf, 8).as_deref(), Some("SanDsk"));
         assert_eq!(ansi_at(&buf, 0), None);
         assert_eq!(ansi_at(&buf, 999), None);
+    }
+
+    #[test]
+    fn groups_mount_points_by_disk() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let map = mount_points_by_disk([
+            // 2 番のディスクに 3 つのボリューム。フォルダのマウントポイントは後に回る。
+            (s(&[r"C:\mnt\usb\"]), vec![2]),
+            (s(&[r"F:\"]), vec![2]),
+            (s(&[r"E:\"]), vec![2]),
+            // マウントされていないボリュームは何も足さない。
+            (Vec::new(), vec![3]),
+            // スパンボリュームは両方のディスクに載る。
+            (s(&[r"G:\"]), vec![4, 5]),
+            // 同じマウント先が重なっても 1 回だけ。
+            (s(&[r"e:\"]), vec![2]),
+        ]);
+        assert_eq!(map[&2], s(&["E:", "F:", r"C:\mnt\usb"]));
+        assert!(!map.contains_key(&3));
+        assert_eq!(map[&4], s(&["G:"]));
+        assert_eq!(map[&5], s(&["G:"]));
+    }
+
+    #[test]
+    fn recognizes_drive_letters() {
+        assert!(is_drive_letter("E:"));
+        assert!(is_drive_letter("e:"));
+        assert!(!is_drive_letter(r"E:\"));
+        assert!(!is_drive_letter(r"C:\mnt"));
+        assert!(!is_drive_letter("1:"));
+    }
+
+    #[test]
+    fn lists_the_system_drive_letter() {
+        // 起動ディスクには Windows ディレクトリのドライブレターが付いているはず。
+        // 照会は権限なしで動くので CI でも確かめられる。
+        let devices = list_devices().expect("列挙は失敗しない");
+        let Some(system) = devices.iter().find(|d| d.is_system_disk) else {
+            return;
+        };
+        let mut windows_dir = [0u16; 260];
+        // SAFETY: 出力用の固定長バッファ。
+        let len = unsafe { GetWindowsDirectoryW(windows_dir.as_mut_ptr(), 260) } as usize;
+        let letter = String::from_utf16_lossy(&windows_dir[..2.min(len)]);
+        assert!(
+            system
+                .mount_points
+                .iter()
+                .any(|m| m.eq_ignore_ascii_case(&letter)),
+            "{letter} が {:?} にない",
+            system.mount_points
+        );
     }
 
     #[test]

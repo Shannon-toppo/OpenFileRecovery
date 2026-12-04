@@ -197,7 +197,9 @@ pub fn list_devices() -> Result<Vec<DeviceInfo>> {
 
     let mut out = Vec::with_capacity(disks.len());
     for bsd in disks {
-        out.push(describe_disk(&bsd, &system));
+        let mut info = describe_disk(&bsd, &system);
+        info.mount_points = mount_points_of(&bsd);
+        out.push(info);
     }
     out.sort_by_key(|d| natural_disk_order(&d.id));
     Ok(out)
@@ -434,6 +436,28 @@ fn describe_disk(bsd: &str, system: &HashSet<String>) -> DeviceInfo {
     info
 }
 
+/// ディスク上のパーティションのマウントポイント(`/Volumes/USB` など)。
+///
+/// `diskutil list -plist diskN` の `MountPoint` を集める。APFS のように合成ディスクの
+/// 側にマウントされる構成は拾えないが、主対象の FAT32 / exFAT はパーティションに直接
+/// マウントされるので足りる(docs/windows-plan.md B-1)。
+fn mount_points_of(bsd: &str) -> Vec<String> {
+    let Some(xml) = diskutil_plist(&["list", "-plist", bsd]) else {
+        return Vec::new();
+    };
+    mount_points_in(&xml)
+}
+
+fn mount_points_in(xml: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for m in plist::all_strings(xml, "MountPoint") {
+        if !m.is_empty() && !out.iter().any(|e| e == m) {
+            out.push(m.to_string());
+        }
+    }
+    out
+}
+
 /// 起動ディスクとして扱う BSD 名の集合。
 ///
 /// `/` が載っているディスクと、それが APFS 合成ディスクなら物理ストアも含める。
@@ -512,6 +536,25 @@ mod tests {
         // 通常のファイルは disk 系 ioctl に答えないので、既定値になる。
         let file = File::open("/dev/null").unwrap();
         assert_eq!(max_read_size(&file, 512), BOUNCE_SIZE);
+    }
+
+    #[test]
+    fn collects_mount_points_from_diskutil_list() {
+        // `diskutil list -plist disk4` の出力を縮めたもの。
+        let xml = r#"<plist><dict>
+            <key>AllDisksAndPartitions</key><array><dict>
+              <key>DeviceIdentifier</key><string>disk4</string>
+              <key>Partitions</key><array>
+                <dict><key>DeviceIdentifier</key><string>disk4s1</string>
+                      <key>MountPoint</key><string>/Volumes/EFI</string></dict>
+                <dict><key>DeviceIdentifier</key><string>disk4s2</string>
+                      <key>MountPoint</key><string>/Volumes/USB</string></dict>
+                <dict><key>DeviceIdentifier</key><string>disk4s3</string></dict>
+              </array>
+            </dict></array>
+        </dict></plist>"#;
+        assert_eq!(mount_points_in(xml), ["/Volumes/EFI", "/Volumes/USB"]);
+        assert!(mount_points_in("<plist></plist>").is_empty());
     }
 
     #[test]
