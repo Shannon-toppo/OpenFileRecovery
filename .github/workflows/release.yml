@@ -40,8 +40,18 @@ jobs:
       - name: npm ci
         working-directory: app
         run: npm ci
-      - name: CLI をビルドする
+      - name: CLI をビルドする (Windows)
+        if: runner.os == 'Windows'
         run: cargo build --release -p ofr-cli
+      - name: CLI をビルドする (macOS、Apple Silicon と Intel の両方で動く 1 本にする)
+        if: runner.os == 'macOS'
+        run: |
+          cargo build --release -p ofr-cli --target aarch64-apple-darwin
+          cargo build --release -p ofr-cli --target x86_64-apple-darwin
+          mkdir -p target/release
+          lipo -create -output target/release/ofr \
+            target/aarch64-apple-darwin/release/ofr \
+            target/x86_64-apple-darwin/release/ofr
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -52,14 +62,34 @@ jobs:
           releaseBody: |
             未署名のビルドです。初回起動時に OS の警告が出ます (README の「配布」を参照)。
             生デバイスの読み込みには管理者 / root 権限が要ります。
+            CLI だけ使う場合は `ofr-cli-windows-x64.zip` / `ofr-cli-macos-universal.zip` を展開してください。
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
-      - name: CLI も一緒に置く
+      # CLI をリリースに添付する (docs/windows-plan.md C-1)。リリースは上の tauri-action が
+      # 作るので、その後に足す。タグを打ったときだけ。手動実行のときは下の成果物だけ。
+      - name: CLI を zip にする (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist-cli | Out-Null
+          Copy-Item target/release/ofr.exe, LICENSE dist-cli/
+          Compress-Archive -Path dist-cli/* -DestinationPath ofr-cli-windows-x64.zip -Force
+      - name: CLI を zip にする (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p dist-cli
+          cp target/release/ofr LICENSE dist-cli/
+          (cd dist-cli && zip -q ../ofr-cli-macos-universal.zip ofr LICENSE)
+      - name: CLI をリリースに添付する
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ github.ref_name }}" ofr-cli-*.zip --clobber
+      - name: CLI をワークフローの成果物にも置く
         uses: actions/upload-artifact@v4
         with:
           name: ofr-cli-${{ matrix.os }}
-          path: |
-            target/release/ofr
-            target/release/ofr.exe
+          path: ofr-cli-*.zip
           if-no-files-found: warn

@@ -125,6 +125,13 @@ manifest を埋めておくと、コンソール以外 (リダイレクト先の
 
 ### C-1. 配布
 
+> **一部実装済み** (ブランチ `release-attach-cli`)。
+> - CLI をタグのリリースに `ofr-cli-windows-x64.zip` / `ofr-cli-macos-universal.zip` として添付するようにした。
+>   macOS 版は `lipo` で Apple Silicon と Intel をまとめた 1 本
+> - README の SmartScreen の手順を、文章で詳しくした (「詳細情報」の位置、ブロックの解除)。
+>   スクリーンショットは実機でのインストール確認 (3.2) のときに撮る
+> - WebView2 と署名は 5章の「決めること」で保留のままなので、触っていない。ARM64 も同じ
+
 - release ワークフローは CLI を `upload-artifact` でワークフローの成果物に置いているだけで、
   **リリースには添付されていない**。`ofr-cli-windows-x64.zip` としてリリースに載せる
   (macOS も同様)
@@ -183,7 +190,7 @@ PR の単位と順序。A を先に片付け、B-1 以降は独立している�
 | 1 | アンマウント (Windows) | A-1。`unmount_device` をガード返しに変え、ボリュームのロック + ディスマウントを実装。A-2 の文言も | — | **済み** (PR #17。A-2 の Devices 画面の案内は残り) |
 | 2 | ドライブレター | B-1。`DeviceInfo::mount_points`、CLI と GUI の表示 | — | 未着手 |
 | 3 | 文言とパス | B-2, B-6。OS 別の案内、`same_device` と `\\?\` のテスト | 2 (例にレターを使うため) | 未着手 (`--unmount` の説明だけ両 OS 対応済み) |
-| 4 | 配布 | C-1。CLI をリリースに添付、WebView2 の方針、README の手順 | — | 未着手 |
+| 4 | 配布 | C-1。CLI をリリースに添付、WebView2 の方針、README の手順 | — | **一部済み** (`release-attach-cli`。WebView2 は保留) |
 | 5 | 実機確認 | 3.2 を通して README に記録。ここで見つかった不具合を潰す | 1〜4 | 未着手 |
 | 6 | 固まった読み込みの回収 | B-3。実機で効果を確かめてから既定にする | 5 (固まる個体での確認) | 未着手 |
 | 7 | 昇格し直し / CLI manifest | B-4, B-5。必要が確認できたら | — | 未着手 |
