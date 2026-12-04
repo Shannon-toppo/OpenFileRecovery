@@ -1,8 +1,8 @@
 # Open File Recovery
 
-完全無料＆オープンソース(MIT)のデータ復旧ツール(Mac対応,Windowsも対応予定)
-USB メモリと SD カードを主対象にしたデータ復旧ツール。Rust 製のコアの上に、
-CLI と Tauri の GUI が載っている。設計と全体計画は [PLAN.md](PLAN.md) を参照。
+完全無料＆オープンソース(MIT)のデータ復旧ツール(Mac対応,Windowsも対応予定)です。
+USB メモリと SD カードを主な対象にしています。
+Rust 製のコアの上に、CLI と Tauri の GUI が載っています。設計と全体計画は [PLAN.md](PLAN.md) を参照。
 
 MIT ライセンス。GPL/LGPL のコードは流用していない。外部バイナリ (ffmpeg など) にも依存しない。
 
