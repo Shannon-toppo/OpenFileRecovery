@@ -251,6 +251,33 @@ mod tests {
     }
 
     #[test]
+    fn writes_into_paths_longer_than_max_path() {
+        // 深い Lost+Found 階層で、復元先のパスが Windows の MAX_PATH (260 文字) を超える。
+        // std は絶対パスなら自動で `\\?\` を付けるので通るはず、を確かめる
+        // (docs/windows-plan.md B-6)。
+        let dir = tempfile::tempdir().unwrap();
+        let mut deep = dir.path().to_path_buf();
+        for i in 0..12 {
+            deep.push(format!("Lost+Found_DIR{i:02}_{}", "x".repeat(20)));
+        }
+        assert!(deep.as_os_str().len() > 300);
+        create_dir(&deep).unwrap();
+
+        let device = MockDevice::patterned(8192);
+        let e = entry(
+            100,
+            vec![Extent {
+                offset: 0,
+                len: 4096,
+            }],
+        );
+        let path = deep.join("recovered_file_with_a_long_name.bin");
+        let stats = extract_to_path(&device, &e, &path, &ExtractOptions::default()).unwrap();
+        assert_eq!(stats.written, 100);
+        assert_eq!(fs::metadata(&path).unwrap().len(), 100);
+    }
+
+    #[test]
     fn writes_only_the_recorded_size() {
         let device = MockDevice::patterned(8192);
         let e = entry(

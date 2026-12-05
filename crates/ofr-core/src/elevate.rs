@@ -219,15 +219,29 @@ pub fn permission_hint(source: &str) -> String {
     }
 }
 
+/// デバイスが使用中で開けなかったときの案内。
+///
+/// Windows では、エクスプローラのウィンドウや開いたままのファイルがボリュームを
+/// 掴んでいることが多いので、それを閉じるよう先に言う(docs/windows-plan.md B-2)。
+pub fn busy_hint(source: &str) -> String {
+    match platform() {
+        "windows" => format!(
+            "{source} はほかのプログラムが使用中です。そのドライブを開いているエクスプローラのウィンドウや\
+                ファイルを閉じてから、「開始前にアンマウントする」を有効にして実行し直してください。"
+        ),
+        _ => format!(
+            "{source} は使用中です。「開始前にアンマウントする」を有効にして実行し直してください。"
+        ),
+    }
+}
+
 impl CoreError {
     /// 権限不足なら、GUI に出す案内を返す。
     pub fn hint(&self, source: &str) -> Option<String> {
         match self.code() {
             crate::ErrorCode::PermissionDenied => Some(permission_hint(source)),
             crate::ErrorCode::FullDiskAccess => Some(full_disk_access_hint(source)),
-            crate::ErrorCode::Busy => Some(format!(
-                "{source} は使用中です。「開始前にアンマウントする」を有効にして実行し直してください。"
-            )),
+            crate::ErrorCode::Busy => Some(busy_hint(source)),
             _ => None,
         }
     }

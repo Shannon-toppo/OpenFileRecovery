@@ -20,7 +20,7 @@ use crate::{EXIT_HINT_EMPTY, Outcome};
 /// `ofr scan` の引数。
 #[derive(Debug, clap::Args)]
 pub struct ScanArgs {
-    /// 復旧元。デバイス ID(`/dev/disk4`)か、`ofr image` で取ったイメージファイル。
+    /// 復旧元。デバイス ID(`/dev/disk4`, `\\.\PhysicalDrive2`)か、`ofr image` で取ったイメージファイル。
     pub source: String,
 
     /// ファイルシステムを指定する(既定は自動判定)。

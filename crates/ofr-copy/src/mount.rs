@@ -247,12 +247,13 @@ impl CopySource for MountSource {
 
     fn check_destination(&self, dest: &Path) -> Result<()> {
         // 宛先が復旧元の中にあると、書いたそばから自分でコピーし直すことになる。
+        // 比べるのは正規化したパス同士。ただしメッセージには指定されたとおりの表記を出す
+        // (Windows の正規化は `\\?\C:\...` を返すので、利用者には見慣れない形になる)。
         let root = resolve(&self.root);
-        let dest = resolve(dest);
-        if dest.starts_with(&root) {
+        if resolve(dest).starts_with(&root) {
             return Err(CopyError::DestinationInsideSource {
                 root: self.root.clone(),
-                dest,
+                dest: dest.to_path_buf(),
             });
         }
         Ok(())
@@ -421,6 +422,21 @@ mod tests {
         assert!(source.check_destination(&root.join("out")).is_err());
         assert!(source.check_destination(&root).is_err());
         assert!(source.check_destination(&dir.path().join("out")).is_ok());
+    }
+
+    #[test]
+    fn reports_the_destination_as_given() {
+        // 比較は正規化したパスで行うが、メッセージには指定どおりの表記を出す。
+        // Windows の正規化は `\\?\` を付けるので、それが利用者に見えないこと。
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("src");
+        fs::create_dir_all(&root).unwrap();
+        let source = MountSource::new(&root);
+
+        let dest = root.join("out");
+        let message = source.check_destination(&dest).unwrap_err().to_string();
+        assert!(message.contains(&dest.display().to_string()), "{message}");
+        assert!(!message.contains(r"\\?\"), "{message}");
     }
 
     #[test]
