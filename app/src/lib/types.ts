@@ -150,6 +150,8 @@ export interface ImageSummaryDto {
   resizedRescues: number;
   /** 読めたが、読み直すたびに内容が変わったバイト数。 */
   uncertain: number;
+  /** デバイスが不良セクタの位置を教えてくれた回数 (SCSI パススルー)。 */
+  located: number;
   elapsedSecs: number;
   cancelled: boolean;
   complete: boolean;

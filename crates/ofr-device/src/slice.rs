@@ -70,7 +70,9 @@ impl<D: Device> Device for SliceDevice<D> {
         let Some(want) = clamp_read(offset, buf.len(), self.len) else {
             return Ok(0);
         };
-        self.inner.read_at(self.offset + offset, &mut buf[..want])
+        self.inner
+            .read_at(self.offset + offset, &mut buf[..want])
+            .map_err(|e| e.rebased(self.offset))
     }
 
     fn len(&self) -> u64 {
@@ -95,6 +97,7 @@ impl<D: Device> Device for SliceDevice<D> {
         };
         self.inner
             .read_at_via(route, self.offset + offset, &mut buf[..want])
+            .map_err(|e| e.rebased(self.offset))
     }
 
     fn reopen(&self) -> Result<bool> {

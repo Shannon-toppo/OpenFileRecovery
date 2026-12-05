@@ -35,6 +35,12 @@ pub enum DeviceError {
         offset: u64,
         /// 不良が検出された読み込みの長さ。
         len: usize,
+        /// 最初に読めなかったセクタの位置(バイト)。デバイスが教えてくれた場合だけ入る。
+        ///
+        /// SCSI のセンスデータの INFORMATION フィールドから取る(PLAN.md 11.6)。
+        /// 分かっていれば、`offset` からここまでは読めるはずなので、イメージング側は
+        /// 端をセクタ単位で詰める(トリム)手間を省ける。必ず `offset..offset+len` の中にある。
+        first_bad: Option<u64>,
     },
 
     /// 読み込みが制限時間内に返ってこなかった。
@@ -182,6 +188,52 @@ impl DeviceError {
         matches!(self, DeviceError::Media { .. })
     }
 
+    /// メディアエラーで、最初に読めなかったセクタの位置が分かっていればそれを返す。
+    pub fn first_bad(&self) -> Option<u64> {
+        match self {
+            DeviceError::Media { first_bad, .. } => *first_bad,
+            _ => None,
+        }
+    }
+
+    /// エラーに含まれる位置を `base` だけ手前にずらす。
+    ///
+    /// 親デバイスの一部を切り出したデバイス([`crate::SliceDevice`])が、親の座標で
+    /// 返ってきたエラーを自分の座標に直すのに使う。
+    pub(crate) fn rebased(self, base: u64) -> Self {
+        let shift = |v: u64| v.saturating_sub(base);
+        match self {
+            DeviceError::Io {
+                offset,
+                len,
+                source,
+            } => DeviceError::Io {
+                offset: shift(offset),
+                len,
+                source,
+            },
+            DeviceError::Media {
+                offset,
+                len,
+                first_bad,
+            } => DeviceError::Media {
+                offset: shift(offset),
+                len,
+                first_bad: first_bad.map(shift),
+            },
+            DeviceError::Timeout {
+                offset,
+                len,
+                waited,
+            } => DeviceError::Timeout {
+                offset: shift(offset),
+                len,
+                waited,
+            },
+            other => other,
+        }
+    }
+
     /// 読み込み位置が判明していればそれを返す。
     pub fn offset(&self) -> Option<u64> {
         match self {
@@ -214,7 +266,11 @@ pub(crate) fn classify_read_error(offset: u64, len: usize, source: io::Error) ->
     );
 
     if media {
-        DeviceError::Media { offset, len }
+        DeviceError::Media {
+            offset,
+            len,
+            first_bad: None,
+        }
     } else {
         DeviceError::Io {
             offset,

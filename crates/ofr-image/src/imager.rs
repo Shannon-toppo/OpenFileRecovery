@@ -333,6 +333,8 @@ impl<'a> Imager<'a> {
             alt_rescues: 0,
             resized_rescues: 0,
             uncertain,
+            last_first_bad: None,
+            located: 0,
             errors: 0,
             timeouts: 0,
             reopens: 0,
@@ -374,6 +376,11 @@ struct Run<'r> {
     resized_rescues: u64,
     /// 多数決で内容が揃わなかったバイト数(PLAN.md 11.5)。
     uncertain: u64,
+    /// 直前の読み込みでデバイスが教えてくれた最初の不良位置(PLAN.md 11.6)。
+    /// 読み込みのたびに上書きする。読み込み範囲の外の値は入れない。
+    last_first_bad: Option<u64>,
+    /// デバイスが不良位置を教えてくれた回数。
+    located: u64,
     errors: u64,
     timeouts: u64,
     reopens: u32,
@@ -490,7 +497,9 @@ impl Run<'_> {
                     }
                     None => {
                         // 読めなかった範囲は「未トリム」にして端を詰める仕事に回す。
-                        self.map.blocks.mark(pos, len, BlockStatus::NonTrimmed);
+                        // デバイスが最初の不良位置を教えてくれたなら、その手前は確保し、
+                        // 不良セクタも確定させてから、残りだけを回す(PLAN.md 11.6)。
+                        self.settle_located(pos, len)?;
                         // その先も道連れで死んでいる公算が大きいので読み飛ばす。
                         // 飛ばした範囲は未試行のまま残るので、次の掃きで読み直す。
                         skip = self.next_skip(skip);
@@ -505,6 +514,50 @@ impl Run<'_> {
                 }
                 self.advance_to(cursor.clamp(block.pos, block.end()));
             }
+        }
+        Ok(())
+    }
+
+    /// コピーパスで読めなかった範囲に状態を付ける。
+    ///
+    /// 普段は全体を「未トリム」にするだけ。直前の読み込みでデバイスが最初の不良位置を
+    /// 教えてくれた場合は(PLAN.md 11.6)、
+    ///
+    /// 1. その手前は読めるはずなので、1 回だけ読んで確保する
+    /// 2. 不良と分かったセクタは「不良セクタ」にする(トリムもスクレイプも要らない)
+    /// 3. その先は分からないので「未トリム」にする
+    ///
+    /// 手前の読み直しにも失敗したら、教えてもらった位置は信じずに全体を未トリムに戻す。
+    fn settle_located(&mut self, pos: u64, len: u64) -> Result<()> {
+        let end = pos + len;
+        let Some(bad) = self.last_first_bad.take() else {
+            self.map.blocks.mark(pos, len, BlockStatus::NonTrimmed);
+            return Ok(());
+        };
+        if bad > pos {
+            match self.rescue(pos, bad - pos)? {
+                Some(n) if pos + n == bad => {}
+                Some(n) => {
+                    self.map
+                        .blocks
+                        .mark(pos + n, end - (pos + n), BlockStatus::NonTrimmed);
+                    return Ok(());
+                }
+                None => {
+                    self.map.blocks.mark(pos, len, BlockStatus::NonTrimmed);
+                    return Ok(());
+                }
+            }
+        }
+        self.located += 1;
+        let bad_end = (bad + self.sector).min(end);
+        self.map
+            .blocks
+            .mark(bad, bad_end - bad, BlockStatus::BadSector);
+        if bad_end < end {
+            self.map
+                .blocks
+                .mark(bad_end, end - bad_end, BlockStatus::NonTrimmed);
         }
         Ok(())
     }
@@ -535,12 +588,36 @@ impl Run<'_> {
             if self.check_cancel() {
                 return Ok(());
             }
-            // 前から
+            // 前から。デバイスが不良位置を教えてくれる間は大きく読んで一気に詰める
+            // (PLAN.md 11.6)。教えてくれなくなったらセクタ単位に戻す。
             let mut start = block.pos;
+            let mut unit = if self.located > 0 {
+                self.align_chunk(self.opts.chunk_size).max(self.sector)
+            } else {
+                self.sector
+            };
             while start < block.end() {
-                let len = self.sector.min(block.end() - start);
+                let len = unit.min(block.end() - start);
                 match self.rescue(start, len)? {
                     Some(n) => start += n,
+                    None if unit > self.sector => match self.last_first_bad.take() {
+                        Some(bad) => {
+                            self.located += 1;
+                            if bad > start {
+                                match self.rescue(start, bad - start)? {
+                                    Some(n) => start += n,
+                                    None => {
+                                        unit = self.sector;
+                                        continue;
+                                    }
+                                }
+                            }
+                            if start >= bad {
+                                break;
+                            }
+                        }
+                        None => unit = self.sector,
+                    },
                     None => break,
                 }
                 self.advance_to(start);
@@ -815,6 +892,7 @@ impl Run<'_> {
     /// デバイスが応答しなくなった場合だけ、足踏みハンドラの判断を仰いで
     /// 同じ範囲を読み直すことがある(PLAN.md 11.3)。
     fn read_attempt(&mut self, route: Route, pos: u64, len: usize) -> Result<Option<usize>> {
+        self.last_first_bad = None;
         loop {
             // device と buf を同時に借りられないので、一時的に取り出す。
             let mut buf = std::mem::take(&mut self.buf);
@@ -848,6 +926,10 @@ impl Run<'_> {
                     return Err(e.into());
                 }
                 Err(e) => {
+                    // 最初の不良位置が読み込み範囲の中にあれば控えておく(PLAN.md 11.6)。
+                    self.last_first_bad = e
+                        .first_bad()
+                        .filter(|b| (pos..pos + len as u64).contains(b));
                     if matches!(e, DeviceError::Timeout { .. }) {
                         // 応答が返らずに見捨てた読み込み。エラーとは別に数えて、
                         // 「不良セクタ」と「固まったメディア」を取り違えないようにする。
@@ -1071,6 +1153,7 @@ impl Run<'_> {
             alt_rescues: self.alt_rescues,
             resized_rescues: self.resized_rescues,
             uncertain: self.uncertain,
+            located: self.located,
             elapsed: self.started.elapsed(),
             cancelled: self.cancelled,
         }
@@ -1162,7 +1245,8 @@ mod tests {
         assert!(is_fatal(&DeviceError::Unresponsive { abandoned: 8 }));
         assert!(!is_fatal(&DeviceError::Media {
             offset: 0,
-            len: 512
+            len: 512,
+            first_bad: None,
         }));
         // 1 回のタイムアウトは「読めなかった領域」。記録して先へ進む。
         assert!(!is_fatal(&DeviceError::Timeout {

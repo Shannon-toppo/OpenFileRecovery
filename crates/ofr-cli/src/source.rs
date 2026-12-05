@@ -43,16 +43,18 @@ pub fn open_source(source: &str) -> Result<Arc<dyn Device>, Box<dyn Error>> {
     Ok(ofr_core::source::open_source(source)?)
 }
 
-/// 読み込みに制限時間を設けて復旧元を開く(PLAN.md 11.2)。
-pub fn open_source_with_timeout(
+/// 読み込みに制限時間を設け、開き方を指定して復旧元を開く(PLAN.md 11.2 / 11.6)。
+pub fn open_source_with_options(
     source: &str,
     timeout: std::time::Duration,
     max_abandoned: u32,
+    options: &ofr_device::OpenOptions,
 ) -> Result<Arc<dyn Device>, Box<dyn Error>> {
-    Ok(ofr_core::source::open_source_with_timeout(
+    Ok(ofr_core::source::open_source_with_options(
         source,
         timeout,
         max_abandoned,
+        options,
     )?)
 }
 

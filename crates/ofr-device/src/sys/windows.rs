@@ -16,6 +16,10 @@
 // Win32 の FFI を使うのはこのモジュールだけ。
 #![allow(unsafe_code)]
 
+mod scsi;
+
+pub(crate) use scsi::ScsiSettings;
+
 use std::collections::HashMap;
 use std::ffi::{OsStr, c_void};
 use std::fs::File;
@@ -79,6 +83,8 @@ pub struct WindowsDevice {
     path: PathBuf,
     len: u64,
     info: DeviceInfo,
+    /// SCSI パススルーの設定。開き直すときにも同じ設定で開く。
+    scsi_settings: Option<ScsiSettings>,
 }
 
 #[derive(Debug)]
@@ -86,6 +92,8 @@ struct Inner {
     file: File,
     /// 別経路のハンドル(バッファ付き)。要るまで開かない(PLAN.md 11.5)。
     alternate: Option<File>,
+    /// SCSI パススルーの読み込み口(PLAN.md 11.6)。`--scsi` のときだけ。
+    scsi: Option<scsi::ScsiReader>,
     bounce: AlignedBuf,
 }
 
@@ -94,6 +102,14 @@ impl WindowsDevice {
     ///
     /// `id` は `\\.\PhysicalDrive2` か、単なるドライブ番号 `2` でもよい。
     pub fn open(id: &str) -> Result<Self> {
+        Self::open_with(id, None)
+    }
+
+    /// SCSI パススルーを使う設定で開く(PLAN.md 11.6)。
+    ///
+    /// パススルーが使えない個体(SD ホストコントローラ直結など)では警告を出し、
+    /// 従来の `ReadFile` で読む。どちらで読んでいるかは [`WindowsDevice::read_method`] で分かる。
+    pub(crate) fn open_with(id: &str, scsi_settings: Option<ScsiSettings>) -> Result<Self> {
         let path = physical_drive_path(id);
         let file = open_for_read(&path)?;
 
@@ -118,16 +134,31 @@ impl WindowsDevice {
         };
         info.block_size = block_size;
 
+        // 起動ディスクは復旧元にできない(PLAN.md 6章 3項)。書き込み権付きのハンドルも開かない。
+        let scsi = scsi_settings
+            .filter(|_| !info.is_system_disk)
+            .and_then(|settings| open_scsi(&path, block_size, settings));
         Ok(Self {
             inner: Mutex::new(Inner {
                 file,
                 alternate: None,
+                scsi,
                 bounce: AlignedBuf::new(BOUNCE_SIZE, BOUNCE_ALIGN),
             }),
             path,
             len,
             info,
+            scsi_settings,
         })
+    }
+
+    /// いまの読み込み方の説明。SCSI パススルーを使っていればその概要。
+    pub fn read_method(&self) -> String {
+        let inner = self.inner.lock().expect("WindowsDevice poisoned");
+        match &inner.scsi {
+            Some(reader) => reader.summary(),
+            None => "ReadFile (FILE_FLAG_NO_BUFFERING)".to_string(),
+        }
     }
 
     /// 開いているデバイスのパス。
@@ -145,8 +176,24 @@ impl Device for WindowsDevice {
     ///
     /// 非バッファ IO は要求がほぼそのままデバイスへ行く。バッファ付きなら
     /// キャッシュマネージャ側の経路を通るので、同じセクタでも通ることがある。
+    ///
+    /// SCSI パススルーを使っているとき(PLAN.md 11.6)は、通常経路が READ、
+    /// 別経路が FUA 付きの READ(ブリッジのキャッシュを迂回してメディアから読ませる)になる。
     fn read_at_via(&self, route: Route, offset: u64, buf: &mut [u8]) -> Result<usize> {
         let mut inner = self.inner.lock().expect("WindowsDevice poisoned");
+        if inner.scsi.is_some() {
+            let Inner { scsi, bounce, .. } = &mut *inner;
+            let reader = scsi.as_ref().expect("SCSI の読み込み口");
+            let fua = route == Route::Alternate;
+            return read_via_bounce(
+                offset,
+                buf,
+                self.len,
+                self.info.block_size,
+                bounce.as_mut_slice(),
+                |aligned, dst| reader.read(aligned, dst, fua),
+            );
+        }
         if route == Route::Alternate && inner.alternate.is_none() {
             inner.alternate = Some(open_buffered(&self.path)?);
         }
@@ -154,6 +201,7 @@ impl Device for WindowsDevice {
             file,
             alternate,
             bounce,
+            ..
         } = &mut *inner;
         let file = match route {
             Route::Primary => file,
@@ -197,8 +245,62 @@ impl Device for WindowsDevice {
         inner.file = open_for_read(&self.path)?;
         // 別経路も固まっていることがあるので、次に要るときに開き直させる。
         inner.alternate = None;
+        // パススルーのハンドルも作り直す。抜き差しの後ならエラー回復ページも元に戻っているので、
+        // 指定があれば書き換え直す。
+        inner.scsi = self
+            .scsi_settings
+            .and_then(|settings| open_scsi(&self.path, self.info.block_size, settings));
         Ok(true)
     }
+}
+
+/// SCSI パススルーの読み込み口を開く。使えなければ警告して `None`(`ReadFile` で続ける)。
+fn open_scsi(path: &Path, block_size: u32, settings: ScsiSettings) -> Option<scsi::ScsiReader> {
+    match scsi::ScsiReader::open(path, block_size, BOUNCE_ALIGN, BOUNCE_SIZE, settings) {
+        Ok(reader) => {
+            tracing::info!(path = %path.display(), "{}", reader.summary());
+            Some(reader)
+        }
+        Err(e) => {
+            tracing::warn!(
+                path = %path.display(),
+                error = %e,
+                "SCSI パススルーが使えないので、通常の読み込みで続ける"
+            );
+            None
+        }
+    }
+}
+
+/// SCSI パススルーで読めるか確かめ、使う場合の概要を返す(PLAN.md 11.6)。
+///
+/// 開いて確かめるだけで、読み込みはしない。`settings.limit_recovery` が立っていれば
+/// エラー回復ページの書き換えもここで行う(保存しないので抜き差しで元に戻る)。
+pub fn probe_scsi(id: &str, settings: ScsiSettings) -> Result<String> {
+    let path = physical_drive_path(id);
+    // 起動ディスクには書き込み権付きのハンドルを開かない(PLAN.md 6章 3項)。
+    if drive_number(id).is_some_and(|n| system_disk_numbers().contains(&n)) {
+        return Err(DeviceError::Unsupported(format!(
+            "{} は起動ディスクなので SCSI パススルーは使わない",
+            path.display()
+        )));
+    }
+    let block_size = drive_number(id)
+        .and_then(|n| describe_drive(n, &[]))
+        .map(|i| i.block_size)
+        .filter(|b| *b > 0)
+        .unwrap_or(FALLBACK_BLOCK_SIZE);
+    scsi::ScsiReader::open(&path, block_size, BOUNCE_ALIGN, BOUNCE_SIZE, settings)
+        .map(|reader| reader.summary())
+        .map_err(|e| match e.raw_os_error() {
+            Some(ERROR_ACCESS_DENIED) => DeviceError::PermissionDenied { path, source: e },
+            _ => DeviceError::Unsupported(format!("SCSI パススルーが使えない: {e}")),
+        })
+}
+
+/// デバイスを開く(PLAN.md 11.6 の SCSI パススルーの指定つき)。
+pub fn open_device_with(id: &str, scsi_settings: Option<ScsiSettings>) -> Result<Box<dyn Device>> {
+    Ok(Box::new(WindowsDevice::open_with(id, scsi_settings)?))
 }
 
 /// 物理ドライブを列挙する。
@@ -888,6 +990,65 @@ mod tests {
         assert!(failed.is_empty(), "外せなかった: {failed:?}");
         assert_eq!(hold._volumes.len(), volumes.len());
         drop(hold);
+    }
+
+    /// 実ディスクで、SCSI パススルーで読めること、ReadFile と同じ中身が返ることを確かめる。
+    ///
+    /// 管理者の PowerShell で、取り外してよい USB メモリの番号を渡して流す:
+    /// `$env:OFR_TEST_SCSI_DISK=2; cargo test -p ofr-device -- --ignored reads_a_real_disk_via_scsi --nocapture`
+    #[test]
+    fn never_probes_the_system_disk() {
+        // 起動ディスクには書き込み権付きのハンドルを開かない。権限の有無より先に断る。
+        let Some(&number) = system_disk_numbers().first() else {
+            return;
+        };
+        let settings = ScsiSettings {
+            command_timeout: std::time::Duration::from_secs(1),
+            limit_recovery: true,
+        };
+        let err = probe_scsi(&number.to_string(), settings).unwrap_err();
+        assert!(matches!(err, DeviceError::Unsupported(_)), "{err}");
+    }
+
+    #[test]
+    #[ignore = "管理者権限と USB 接続のディスクが要る"]
+    fn reads_a_real_disk_via_scsi() {
+        let number: u32 = std::env::var("OFR_TEST_SCSI_DISK")
+            .expect("OFR_TEST_SCSI_DISK にディスク番号を入れる")
+            .parse()
+            .expect("ディスク番号");
+        assert!(
+            !system_disk_numbers().contains(&number),
+            "起動ディスクでは試さない"
+        );
+        let settings = ScsiSettings {
+            command_timeout: std::time::Duration::from_secs(10),
+            limit_recovery: false,
+        };
+        let summary = probe_scsi(&number.to_string(), settings).expect("パススルーが使える");
+        println!("{summary}");
+
+        let plain = WindowsDevice::open(&number.to_string()).expect("ReadFile で開く");
+        let scsi = WindowsDevice::open_with(&number.to_string(), Some(settings)).expect("開く");
+        assert!(
+            scsi.read_method().starts_with("SCSI"),
+            "{}",
+            scsi.read_method()
+        );
+        // 先頭、途中の半端な位置、末尾をまたぐ読み込みで比べる。
+        let len = plain.len();
+        for (offset, size) in [(0u64, 1 << 20), (123_456, 70_000), (len - 4096, 8192)] {
+            let mut a = vec![0u8; size];
+            let mut b = vec![0u8; size];
+            let na = plain.read_at(offset, &mut a).expect("ReadFile");
+            let nb = scsi.read_at(offset, &mut b).expect("SCSI READ");
+            assert_eq!(na, nb, "offset {offset}");
+            assert!(a[..na] == b[..nb], "offset {offset} の中身が違う");
+            let nf = scsi
+                .read_at_via(Route::Alternate, offset, &mut b)
+                .expect("FUA 付き READ");
+            assert!(a[..na] == b[..nf], "offset {offset} の中身が違う (FUA)");
+        }
     }
 
     #[test]

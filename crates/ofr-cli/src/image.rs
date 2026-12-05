@@ -141,6 +141,26 @@ pub struct ImageArgs {
     /// mapfile のない既存イメージへの上書きを許可する。
     #[arg(long)]
     pub force: bool,
+
+    /// SCSI パススルーで読む(Windows のみ。PLAN.md 11.6)。
+    ///
+    /// READ を直接送るので、コマンドごとのタイムアウトが効き、メディアエラーのときに
+    /// 最初の不良セクタの位置が分かる(端を詰める手間が減る)。USB 接続のリーダーや
+    /// メモリで効く。SD ホストコントローラ直結のスロットでは使えないので、その場合は
+    /// 通常の読み込みで続ける。
+    ///
+    /// パススルーは Windows の決まりで、デバイスを書き込み権付きで開かないと使えない。
+    /// 送るのは READ などの読み出し系のコマンドだけで、メディアには書き込まない。
+    #[arg(long)]
+    pub scsi: bool,
+
+    /// SCSI パススルーで、デバイス内部のリトライを減らす(エラー回復ページを書き換える)。
+    ///
+    /// 読めないセクタでデバイスが粘る時間を短くする。メディアには書かないが、
+    /// デバイスの設定を変える。設定は保存しないので、抜き差しすれば元に戻る。
+    /// 対応していない個体では何もしない。
+    #[arg(long, requires = "scsi")]
+    pub scsi_limit_recovery: bool,
 }
 
 /// イメージングを実行する。
@@ -150,7 +170,13 @@ pub fn run(args: ImageArgs) -> Result<Outcome, Box<dyn std::error::Error>> {
     source::check_source_selectable(&args.source)?;
 
     let io_timeout = parse_duration(&args.io_timeout)?;
-    let device = source::open_source_with_timeout(&args.source, io_timeout, MAX_ABANDONED_READS)?;
+    let open_options = scsi_options(&args, io_timeout)?;
+    let device = source::open_source_with_options(
+        &args.source,
+        io_timeout,
+        MAX_ABANDONED_READS,
+        &open_options,
+    )?;
     let info = device.info().clone();
     check_safety(&info, &args)?;
 
@@ -275,6 +301,43 @@ fn check_safety(info: &DeviceInfo, args: &ImageArgs) -> Result<(), Box<dyn std::
         .into());
     }
     Ok(())
+}
+
+/// `--scsi` の指定から開き方を決める(PLAN.md 11.6)。
+///
+/// 始める前にパススルーで読めるかを確かめ、結果を表示する。使えなければ理由を出して、
+/// 通常の読み込みで続ける(指定がなくても読めるので、止める理由はない)。
+fn scsi_options(
+    args: &ImageArgs,
+    io_timeout: std::time::Duration,
+) -> Result<ofr_device::OpenOptions, Box<dyn std::error::Error>> {
+    let options = ofr_device::OpenOptions::default();
+    if !args.scsi {
+        return Ok(options);
+    }
+    if Path::new(&args.source).is_file() {
+        return Err(format!(
+            "{} はイメージファイルなので --scsi は使えない(デバイスを指定すること)",
+            args.source
+        )
+        .into());
+    }
+    let scsi =
+        ofr_device::ScsiOptions::new(ofr_device::DEFAULT_IO_TIMEOUT, args.scsi_limit_recovery)
+            .fit_within(io_timeout);
+    match ofr_device::probe_scsi(&args.source, scsi) {
+        Ok(summary) => {
+            println!("{summary}");
+            Ok(options.with_scsi(scsi))
+        }
+        // 権限がなければ通常の読み込みでも開けない。そちらのエラーで案内する。
+        Err(e @ ofr_device::DeviceError::PermissionDenied { .. }) => Err(e.into()),
+        Err(e) => {
+            println!("{e}");
+            println!("通常の読み込みで続ける。");
+            Ok(options)
+        }
+    }
 }
 
 /// メタデータの位置を割り出して、先に確保する範囲にする(PLAN.md 11.4)。
@@ -465,6 +528,12 @@ fn print_summary(summary: &ImageSummary, map_path: Option<&Path>) {
         println!(
             "転送単位を変えて回収: {}",
             format::bytes(summary.resized_rescues)
+        );
+    }
+    if summary.located > 0 {
+        println!(
+            "不良位置の特定: {} 回(デバイスが最初の不良セクタを教えてくれた)",
+            summary.located
         );
     }
     if summary.uncertain > 0 {

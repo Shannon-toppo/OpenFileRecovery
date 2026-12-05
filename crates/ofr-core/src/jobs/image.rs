@@ -243,6 +243,7 @@ pub(crate) fn run(ctx: &JobCtx, req: ImageRequest) -> Result<(Outcome, JobResult
         alt_rescues: summary.alt_rescues,
         resized_rescues: summary.resized_rescues,
         uncertain: summary.uncertain,
+        located: summary.located,
         elapsed_secs: summary.elapsed.as_secs_f64(),
         cancelled: summary.cancelled,
         complete: summary.is_complete(),

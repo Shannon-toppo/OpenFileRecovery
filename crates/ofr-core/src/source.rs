@@ -11,7 +11,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use ofr_device::{Device, FileDevice, SliceDevice};
+use ofr_device::{Device, FileDevice, OpenOptions, SliceDevice};
 use ofr_exfat::ExfatFs;
 use ofr_fat::Fat32Fs;
 use ofr_fs::partition::{self, Partition};
@@ -53,13 +53,35 @@ pub fn open_source_with_timeout(
     timeout: std::time::Duration,
     max_abandoned: u32,
 ) -> Result<Arc<dyn Device>> {
-    if timeout.is_zero() || Path::new(source).is_file() {
+    open_source_with_options(source, timeout, max_abandoned, &OpenOptions::default())
+}
+
+/// [`open_source_with_timeout`] に開き方の指定(SCSI パススルーなど。PLAN.md 11.6)を足したもの。
+///
+/// 復旧元がイメージファイルなら指定は関係ないので、SCSI パススルーを指定していたら
+/// 取り違えとしてエラーにする。
+pub fn open_source_with_options(
+    source: &str,
+    timeout: std::time::Duration,
+    max_abandoned: u32,
+    options: &OpenOptions,
+) -> Result<Arc<dyn Device>> {
+    if Path::new(source).is_file() {
+        if options.scsi.is_some() {
+            return Err(CoreError::BadRequest(format!(
+                "{source} はイメージファイルなので、SCSI パススルーは使えない(デバイスを指定すること)"
+            )));
+        }
         return open_source(source);
     }
-    Ok(Arc::from(ofr_device::open_device_with_timeout(
+    if timeout.is_zero() {
+        return Ok(Arc::from(ofr_device::open_device_with(source, options)?));
+    }
+    Ok(Arc::from(ofr_device::open_device_with_timeout_and(
         source,
         timeout,
         max_abandoned,
+        options,
     )?))
 }
 
