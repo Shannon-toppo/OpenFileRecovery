@@ -1013,3 +1013,116 @@ fn stable_contents_are_not_marked_uncertain() {
     assert_eq!(summary.uncertain, 0);
     assert_image_matches(&img, &device, &[]);
 }
+
+/// 同じ不良の配置で、不良位置を教えるデバイスと教えないデバイスを吸い出して比べる。
+fn image_with_and_without_sense(
+    bad: &[(u64, u64)],
+    opts: ImageOptions,
+) -> [(
+    ofr_image::ImageSummary,
+    ofr_device::MockStats,
+    Vec<u8>,
+    MapFile,
+); 2] {
+    [false, true].map(|sense| {
+        let dir = tempfile::tempdir().unwrap();
+        let (img, map) = image_paths(dir.path());
+        let mut builder = MockDevice::builder(DEVICE_SIZE)
+            .pattern()
+            .reports_first_bad(sense);
+        for &(at, len) in bad {
+            builder = builder.bad_range(at, len);
+        }
+        let device = builder.build();
+        let summary = Imager::new(&device)
+            .with_options(opts.clone())
+            .run(&img, Some(&map))
+            .unwrap();
+        let skip: Vec<_> = bad.to_vec();
+        assert_image_matches(&img, &device, &skip);
+        (
+            summary,
+            device.stats(),
+            fs::read(&img).unwrap(),
+            MapFile::load(&map).unwrap(),
+        )
+    })
+}
+
+#[test]
+fn uses_the_reported_first_bad_sector_instead_of_trimming() {
+    // 4KiB のチャンクの真ん中に 1 セクタの不良。センスデータで位置が分かれば、
+    // 手前を 1 回で確保し、不良セクタもその場で確定できる(PLAN.md 11.6)。
+    let bad = [(20 * 1024 + 1536, SECTOR)];
+    let [
+        (plain, plain_stats, plain_img, plain_map),
+        (sense, sense_stats, sense_img, sense_map),
+    ] = image_with_and_without_sense(&bad, options());
+
+    // 結果は同じ。
+    assert_eq!(sense.bad, SECTOR);
+    assert_eq!(sense.rescued, plain.rescued);
+    assert_eq!(sense_img, plain_img);
+    assert_eq!(
+        sense_map.blocks.status_at(bad[0].0),
+        Some(BlockStatus::BadSector)
+    );
+    assert_eq!(sense_map.blocks.bytes_with(BlockStatus::BadSector), SECTOR);
+    assert_eq!(plain_map.blocks.bytes_with(BlockStatus::BadSector), SECTOR);
+    // 不良位置を教えてもらった分だけ、失敗する読み込みが減る。
+    assert!(sense.located > 0);
+    assert_eq!(plain.located, 0);
+    assert!(
+        sense_stats.failed_reads < plain_stats.failed_reads,
+        "センスあり {} 回 / なし {} 回",
+        sense_stats.failed_reads,
+        plain_stats.failed_reads
+    );
+}
+
+#[test]
+fn trims_wide_bad_regions_with_large_reads_when_located() {
+    // 3 セクタにまたがる不良と、チャンク境界をまたぐ不良。
+    let bad = [(10 * 1024 + 512, 3 * SECTOR), (32 * 1024 - 512, 2 * SECTOR)];
+    let [
+        (plain, plain_stats, plain_img, _),
+        (sense, sense_stats, sense_img, sense_map),
+    ] = image_with_and_without_sense(&bad, options());
+    assert_eq!(sense.bad, 5 * SECTOR);
+    assert_eq!(plain.bad, 5 * SECTOR);
+    assert_eq!(sense_img, plain_img);
+    assert_eq!(sense_map.blocks.bytes_with(BlockStatus::NonTrimmed), 0);
+    assert_eq!(sense_map.blocks.bytes_with(BlockStatus::NonScraped), 0);
+    assert!(sense_stats.failed_reads <= plain_stats.failed_reads);
+}
+
+#[test]
+fn located_reads_work_backwards_too() {
+    let bad = [(20 * 1024 + 1536, SECTOR), (40 * 1024, 2 * SECTOR)];
+    let opts = ImageOptions {
+        reverse: true,
+        ..options()
+    };
+    let [(plain, _, plain_img, _), (sense, _, sense_img, _)] =
+        image_with_and_without_sense(&bad, opts);
+    assert_eq!(sense.bad, 3 * SECTOR);
+    assert_eq!(sense.rescued, plain.rescued);
+    assert_eq!(sense_img, plain_img);
+}
+
+#[test]
+fn does_not_trust_a_first_bad_whose_front_cannot_be_read() {
+    // 18KiB の不良を先に登録しておくと、モックは [16KiB, 20KiB) の読み込みで
+    // 18KiB を「最初の不良」と答える。実際には手前の 16.5KiB にも不良があるので、
+    // 手前の読み直しは失敗する。そのときは教えられた位置を信じずに全体をトリムに回し、
+    // どちらの不良も正しく絞り込めること。
+    let bad = [(18 * 1024, SECTOR), (16 * 1024 + 512, SECTOR)];
+    let [(plain, _, plain_img, _), (sense, _, sense_img, sense_map)] =
+        image_with_and_without_sense(&bad, options());
+    assert_eq!(sense.bad, 2 * SECTOR);
+    assert_eq!(plain.bad, 2 * SECTOR);
+    assert_eq!(sense_img, plain_img);
+    for (at, _) in bad {
+        assert_eq!(sense_map.blocks.status_at(at), Some(BlockStatus::BadSector));
+    }
+}

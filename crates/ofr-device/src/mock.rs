@@ -91,6 +91,8 @@ pub struct MockDevice {
     reopen_calls: AtomicU64,
     alternate_calls: AtomicU64,
     has_alternate: bool,
+    /// 不良を返すとき、最初に読めなかった位置も教えるか(SCSI のセンスデータを模す)。
+    reports_first_bad: bool,
     read_log: Option<Mutex<Vec<(u64, usize)>>>,
 }
 
@@ -161,6 +163,23 @@ impl MockDevice {
         }
     }
 
+    /// 不良領域に触れた読み込みのエラー。
+    ///
+    /// [`MockDeviceBuilder::reports_first_bad`] が立っていれば、引っかかった不良領域の
+    /// 先頭(読み込み範囲の中でセクタ境界に切り下げた位置)を `first_bad` に入れる。
+    fn media_error(&self, offset: u64, len: usize, fault: &Fault) -> DeviceError {
+        let first_bad = self.reports_first_bad.then(|| {
+            let block = u64::from(self.info.block_size);
+            let at = fault.range.start.max(offset);
+            (at - at % block).max(offset)
+        });
+        DeviceError::Media {
+            offset,
+            len,
+            first_bad,
+        }
+    }
+
     fn overlapping(&self, range: &Range<u64>) -> impl Iterator<Item = &Fault> {
         self.faults
             .iter()
@@ -208,6 +227,7 @@ impl Device for MockDevice {
             return Err(DeviceError::Media {
                 offset,
                 len: buf.len(),
+                first_bad: None,
             });
         }
 
@@ -254,7 +274,7 @@ impl Device for MockDevice {
             match &fault.kind {
                 FaultKind::Hard => {
                     self.failed_reads.fetch_add(1, Ordering::Relaxed);
-                    return Err(DeviceError::Media { offset, len: want });
+                    return Err(self.media_error(offset, want, fault));
                 }
                 FaultKind::Transient {
                     fail_count,
@@ -263,20 +283,20 @@ impl Device for MockDevice {
                     let seen = attempts.fetch_add(1, Ordering::Relaxed);
                     if seen < *fail_count {
                         self.failed_reads.fetch_add(1, Ordering::Relaxed);
-                        return Err(DeviceError::Media { offset, len: want });
+                        return Err(self.media_error(offset, want, fault));
                     }
                 }
                 FaultKind::UntilReopen { healed } => {
                     if !healed.load(Ordering::Relaxed) {
                         self.failed_reads.fetch_add(1, Ordering::Relaxed);
-                        return Err(DeviceError::Media { offset, len: want });
+                        return Err(self.media_error(offset, want, fault));
                     }
                 }
                 FaultKind::AlternateOnly => {
                     // 通常経路では読めない。別経路なら通る(PLAN.md 11.5)。
                     if route != Route::Alternate {
                         self.failed_reads.fetch_add(1, Ordering::Relaxed);
-                        return Err(DeviceError::Media { offset, len: want });
+                        return Err(self.media_error(offset, want, fault));
                     }
                 }
                 FaultKind::Slow { .. } | FaultKind::Hang | FaultKind::Unstable { .. } => {}
@@ -347,6 +367,7 @@ pub struct MockDeviceBuilder {
     min_read_len: Option<usize>,
     record_reads: bool,
     has_alternate: bool,
+    reports_first_bad: bool,
     name: String,
     removable: bool,
     is_system_disk: bool,
@@ -367,6 +388,7 @@ impl MockDeviceBuilder {
             min_read_len: None,
             record_reads: false,
             has_alternate: false,
+            reports_first_bad: false,
             name: "mock".to_string(),
             removable: true,
             is_system_disk: false,
@@ -383,6 +405,14 @@ impl MockDeviceBuilder {
     /// 決定的なパターンで埋める([`MockDevice::pattern_byte`])。
     pub fn pattern(mut self) -> Self {
         self.pattern = true;
+        self
+    }
+
+    /// 不良を返すとき、最初に読めなかった位置も教える([`DeviceError::first_bad`])。
+    ///
+    /// SCSI パススルーでセンスデータが取れるデバイスを模す(PLAN.md 11.6)。
+    pub fn reports_first_bad(mut self, reports: bool) -> Self {
+        self.reports_first_bad = reports;
         self
     }
 
@@ -563,6 +593,7 @@ impl MockDeviceBuilder {
             reopen_calls: AtomicU64::new(0),
             alternate_calls: AtomicU64::new(0),
             has_alternate: self.has_alternate,
+            reports_first_bad: self.reports_first_bad,
             read_log: self.record_reads.then(|| Mutex::new(Vec::new())),
         }
     }

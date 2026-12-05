@@ -78,6 +78,7 @@ Open_File_Recovery/
 
 - **Windows**: `CreateFileW("\\\\.\\PhysicalDriveN")` を `GENERIC_READ` のみで開く。`FILE_FLAG_NO_BUFFERING` を使うため読み込みはセクタ境界に整列させる(整列はこのクレート内で吸収し、上位には任意オフセットのreadを見せる)。デバイス列挙は SetupAPI または `IOCTL_STORAGE_GET_DEVICE_NUMBER` 系で行い、リムーバブルかどうか、サイズ、ボリュームレターを取得する(ボリュームレターは `DeviceInfo::mount_points`。docs/windows-plan.md B-1)。管理者権限が必要なので、Tauri アプリは manifest で `requireAdministrator` を指定する。
   - 開始前のアンマウント(利用者が選んだとき): 対象ディスク上のボリュームを `FSCTL_LOCK_VOLUME` → `FSCTL_DISMOUNT_VOLUME` で外し、ジョブが終わるまでハンドルを持ち続ける(閉じるとロックが外れて再マウントされる)。読み取り専用のハンドルでロックできないときは、ロックのためだけにボリュームを `GENERIC_READ | GENERIC_WRITE` で開き直す。このハンドルでデータは書き込まない(6章 1項)。書き込み権限を取るのはこのロック用のハンドルだけで、復旧元の物理ドライブは `GENERIC_READ` のまま開く。詳細は docs/windows-plan.md A-1。
+  - 例外は SCSI パススルー(11.6)。IOCTL の定義上、書き込み権付きで開かないと使えないので、`--scsi` を付けたときだけ使い、送れるコマンドを読み出し系に限る。
 - **macOS**: `/dev/rdiskN`(rawデバイス)を `O_RDONLY` で開く。マウント中は開けないので、スキャン開始前に `diskutil unmountDisk` を呼ぶ(ユーザーに確認してから)。root権限が必要になるため、GUI からは `osascript` の administrator privileges 経由でヘルパーを起動するか、初期実装では「sudo で CLI を実行」という案内でよい。権限まわりは Phase 1 で最小限、Phase 6 で仕上げる。
 - デバイス列挙には安全装置を入れる: システムディスク(OS起動ディスク)は一覧に出すが選択不可にする。
 - `FileDevice` はただのファイルバックエンド。テストとイメージ解析の両方で使う。
@@ -281,7 +282,7 @@ mapfile が互換形式であることが土台になっている。
   - 記録は mapfile の `# uncertain <pos> <size>` コメント行。ddrescue は読み飛ばすので互換は保たれ、こちらは再開時に拾える。復元時の注記(11.8)はここに乗せる
 - 検証は `MockDevice` の注入を足して行う。「別経路でだけ読める」(`alternate_range`)、「読むたびに中身が変わる」(`unstable_range`)、「小さい転送を受け付けない」(`min_read_len`)の 3 つ。
 
-### 11.6 Windows: SCSIパススルー
+### 11.6 Windows: SCSIパススルー — 実装済み(実機未確認、オプトイン)
 
 `IOCTL_SCSI_PASS_THROUGH_DIRECT` を使うと `ReadFile` では届かない層に手が入る。
 
@@ -290,7 +291,22 @@ mapfile が互換形式であることが土台になっている。
 - READ(10) の FUA でブリッジのキャッシュを迂回できる
 - 対応する個体なら MODE SELECT でエラー回復ページ(0x01)のリトライ回数や回復時間上限を下げ、内部リトライを短縮できる
 
-USBマスストレージ(BOT/UASP)なら通ることが多い。SDホストコントローラ直結(`BUS_TYPE_SD`)は通らない。能力を探ってから使い、駄目なら通常経路へ落とす。管理者権限は既に必要なので追加要件はない。
+USBマスストレージ(BOT/UASP)なら通ることが多い。SDホストコントローラ直結(`BUS_TYPE_SD`)は通らない。能力を探ってから使い、駄目なら通常経路へ落とす。
+
+**当初の見込みと違った点: 書き込み権付きのハンドルが要る。** `IOCTL_SCSI_PASS_THROUGH_DIRECT` は IOCTL の定義でアクセス権に `FILE_WRITE_ACCESS` を含むので、デバイスを `GENERIC_READ | GENERIC_WRITE` で開かないと使えない。5.1 の「`GENERIC_READ` のみで開く」と 6章 1項に関わるので、次のように決めた。
+
+- **オプトイン**: `ofr image --scsi` を付けたときだけ使う。既定は従来の `ReadFile` のまま
+- 書き込み権付きのハンドルは `ofr-device` の `ScsiReader` の外に出さない。`WriteFile` は呼ばない
+- 送れるコマンドは列挙型(`scsi::Command`)の列挙子だけで、任意の CDB を送る口は作らない。メディアに触るのは READ(10)/(16) だけで、データの向きは読み込みに固定。WRITE 系・FORMAT UNIT などのオペコードがどの列挙子からも出ないことをテストで確かめている
+- MODE SELECT(エラー回復ページ)はデバイスの設定を変えるので、さらに `--scsi-limit-recovery` を付けたときだけ送る。SP=0(保存しない)なので抜き差しで元に戻る。書き換えるのは READ RETRY COUNT と RECOVERY TIME LIMIT だけで、変更可能マスクの範囲に限る。返すデータの意味を変えうるフラグ(TB・PER・DCR など)には触らない
+
+実装したもの:
+
+- `ofr-device`: `scsi`(CDB の組み立て、センスデータの解釈 (固定形式・記述子形式)、モードページの編集。OS 非依存でテストできる)と `sys::windows::scsi`(パススルーの FFI)。通常経路は READ、別経路(11.5)は FUA 付き READ。センスの INFORMATION が読み込み範囲の中にあれば `DeviceError::Media::first_bad` に入れる
+- タイムアウト: コマンドのタイムアウトは `--io-timeout` の 3/4 にそろえ、ドライバ側で先に打ち切らせる。効かない個体のために `TimeoutDevice`(11.2a)は外側に残してある
+- `ofr-image`: コピーパスで `first_bad` が分かれば、手前を 1 回で確保し、不良セクタをその場で確定し、残りだけを未トリムにする。トリムパスも、位置が分かる個体では大きく読んで一気に詰める。手前の読み直しに失敗したら、教えられた位置は信じずに従来どおりに戻す。サマリの「不良位置の特定」に回数が出る
+
+まだのもの: GUI からの指定、実機(USB カードリーダー、USB メモリ)での確認。
 
 ### 11.7 macOSの限界(正直に書いておく)
 
@@ -316,7 +332,7 @@ mapfile はいま ofr-image の中で閉じていて、scan/restore/carve/repair
 | 2 | 抜き差し待ちループ + `--retry-only` / `--reset-bad`(11.3) | ofr-image / ofr-core / ofr-cli | **実装済み** |
 | 3 | メタデータ優先 + `--domain`(11.4) | ofr-image + FSパーサ連携 | **実装済み** |
 | 4 | 経路変え、逆方向、多数決(11.5) | ofr-device / ofr-image。小粒 | **実装済み** |
-| 5 | Windows の SCSI パススルー(11.6) | ofr-device。単独で大きめ。センスデータのLBAが本命 | 保留(将来的機能) |
+| 5 | Windows の SCSI パススルー(11.6) | ofr-device。単独で大きめ。センスデータのLBAが本命 | **実装済み**(`--scsi` でオプトイン。実機未確認) |
 | 6 | mapfile を下流へ(11.8) | ofr-core / ofr-fs / ofr-repair | 未着手 |
 
 1と2で、いま取りこぼしているデータの大半は拾えるようになる見込み。ここまでで

@@ -295,3 +295,40 @@ fn devices_without_an_alternate_ignore_the_route() {
     assert_eq!(dev.read_at_via(Route::Alternate, 0, &mut buf).unwrap(), 16);
     assert_eq!(buf[0], MockDevice::pattern_byte(0));
 }
+
+#[test]
+fn reports_the_first_bad_sector_when_asked() {
+    // SCSI のセンスデータが取れるデバイスを模す(PLAN.md 11.6)。
+    let dev = MockDevice::builder(16384)
+        .pattern()
+        .bad_range(5000, 1000)
+        .reports_first_bad(true)
+        .build();
+    let mut buf = vec![0u8; 8192];
+    let err = dev.read_at(0, &mut buf).unwrap_err();
+    assert!(err.is_media());
+    // 不良の先頭 5000 をセクタ境界に切り下げた 4608。
+    assert_eq!(err.first_bad(), Some(4608));
+
+    // 読み込みが不良の途中から始まるなら、読み込みの先頭が最初の不良。
+    let err = dev.read_at(5120, &mut buf[..512]).unwrap_err();
+    assert_eq!(err.first_bad(), Some(5120));
+
+    // 既定では教えない。
+    let plain = MockDevice::builder(16384).bad_range(5000, 1000).build();
+    assert_eq!(plain.read_at(0, &mut buf).unwrap_err().first_bad(), None);
+}
+
+#[test]
+fn slices_report_errors_in_their_own_coordinates() {
+    let dev = MockDevice::builder(16384)
+        .pattern()
+        .bad_range(9216, 512)
+        .reports_first_bad(true)
+        .build();
+    let slice = ofr_device::SliceDevice::new(&dev, 8192, 8192).unwrap();
+    let mut buf = vec![0u8; 2048];
+    let err = slice.read_at(0, &mut buf).unwrap_err();
+    assert_eq!(err.offset(), Some(0));
+    assert_eq!(err.first_bad(), Some(9216 - 8192));
+}

@@ -120,6 +120,11 @@ pub struct ImageSummary {
     /// [`ImageOptions::verify`](crate::ImageOptions::verify) を指定したときだけ増える。
     /// 前回の実行で記録した分も含む(mapfile に持ち越される)。
     pub uncertain: u64,
+    /// デバイスが不良セクタの位置を教えてくれた回数(PLAN.md 11.6)。
+    ///
+    /// SCSI パススルーのセンスデータで最初の不良 LBA が分かると、その手前を
+    /// 端を詰める作業(トリム)なしに確保できる。0 なら位置は分からなかった。
+    pub located: u64,
     /// 所要時間。
     pub elapsed: Duration,
     /// キャンセルで打ち切ったか。

@@ -279,6 +279,8 @@ pub struct ImageSummaryDto {
     pub resized_rescues: u64,
     /// 読めたが内容が揺れたバイト数(PLAN.md 11.5)。
     pub uncertain: u64,
+    /// デバイスが不良セクタの位置を教えてくれた回数(PLAN.md 11.6)。
+    pub located: u64,
     /// 所要秒数。
     pub elapsed_secs: f64,
     /// 中断されたか。

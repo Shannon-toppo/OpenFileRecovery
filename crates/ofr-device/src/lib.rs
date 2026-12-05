@@ -31,6 +31,7 @@ mod error;
 mod file;
 #[cfg(feature = "mock")]
 mod mock;
+mod scsi;
 mod slice;
 mod sys;
 mod timeout;
@@ -66,6 +67,104 @@ pub fn open_device(id: &str) -> Result<Box<dyn Device>> {
     sys::platform::open_device(id)
 }
 
+/// デバイスの開き方の指定。
+#[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
+pub struct OpenOptions {
+    /// SCSI パススルーで読む(Windows のみ。PLAN.md 11.6)。`None` なら従来どおり。
+    pub scsi: Option<ScsiOptions>,
+}
+
+impl OpenOptions {
+    /// SCSI パススルーで読む指定を足す。
+    pub fn with_scsi(mut self, scsi: ScsiOptions) -> Self {
+        self.scsi = Some(scsi);
+        self
+    }
+}
+
+/// SCSI パススルーの設定(PLAN.md 11.6)。
+///
+/// パススルーを使うにはデバイスを**書き込み権付きで**開く必要がある(IOCTL の定義による)。
+/// 送るコマンドは READ などの決まったものだけで、メディアには書き込まない。
+/// それでも既定の読み込み方からは外れるので、利用者が明示したときだけ使う。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ScsiOptions {
+    /// READ 1 回のタイムアウト。ドライバ側で打ち切らせる。
+    pub command_timeout: std::time::Duration,
+    /// エラー回復ページ(MODE SELECT)を書き換えて、デバイス内部のリトライを減らすか。
+    /// メディアには書かないがデバイスの設定を変える。保存はしない(電源を入れ直せば戻る)。
+    pub limit_recovery: bool,
+}
+
+impl ScsiOptions {
+    /// 設定を作る。
+    pub fn new(command_timeout: std::time::Duration, limit_recovery: bool) -> Self {
+        Self {
+            command_timeout,
+            limit_recovery,
+        }
+    }
+
+    /// 外側の制限時間([`TimeoutDevice`])より先にドライバ側で打ち切らせるため、
+    /// コマンドのタイムアウトを外側より短くそろえる。外側が 0(制限なし)ならそのまま。
+    pub fn fit_within(mut self, outer: std::time::Duration) -> Self {
+        if !outer.is_zero() && self.command_timeout >= outer {
+            self.command_timeout = (outer * 3 / 4).max(std::time::Duration::from_secs(1));
+        }
+        self
+    }
+}
+
+/// 開き方を指定してデバイスを開く。
+///
+/// SCSI パススルーを指定しても、使えない個体(SD ホストコントローラ直結など)では
+/// 警告を出して従来の読み込みで続ける。Windows 以外で指定するとエラー。
+pub fn open_device_with(id: &str, options: &OpenOptions) -> Result<Box<dyn Device>> {
+    #[cfg(windows)]
+    {
+        sys::windows::open_device_with(id, options.scsi.map(scsi_settings))
+    }
+    #[cfg(not(windows))]
+    {
+        if options.scsi.is_some() {
+            return Err(scsi_unsupported());
+        }
+        open_device(id)
+    }
+}
+
+/// SCSI パススルーで読めるか確かめ、使う場合の概要を返す(PLAN.md 11.6)。
+///
+/// 読み込みはしない。`options.limit_recovery` が立っていればエラー回復ページの書き換えも
+/// ここで行う。使えなければ [`DeviceError::Unsupported`] で理由を返すので、呼び出し側は
+/// 利用者にそれを見せてから、従来の読み込みで続けるかを決められる。
+pub fn probe_scsi(id: &str, options: ScsiOptions) -> Result<String> {
+    #[cfg(windows)]
+    {
+        sys::windows::probe_scsi(id, scsi_settings(options))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (id, options);
+        Err(scsi_unsupported())
+    }
+}
+
+#[cfg(windows)]
+fn scsi_settings(options: ScsiOptions) -> sys::windows::ScsiSettings {
+    sys::windows::ScsiSettings {
+        command_timeout: options.command_timeout,
+        limit_recovery: options.limit_recovery,
+    }
+}
+
+#[cfg(not(windows))]
+fn scsi_unsupported() -> DeviceError {
+    DeviceError::Unsupported("SCSI パススルーは Windows のみ対応 (PLAN.md 11.7)".to_string())
+}
+
 /// 読み込みに制限時間を設けてデバイスを開く(PLAN.md 11.2)。
 ///
 /// 固まったメディアで読み込みが返らなくなっても、`timeout` を過ぎたら
@@ -79,11 +178,30 @@ pub fn open_device_with_timeout(
     timeout: std::time::Duration,
     max_abandoned: u32,
 ) -> Result<Box<dyn Device>> {
+    open_device_with_timeout_and(id, timeout, max_abandoned, &OpenOptions::default())
+}
+
+/// [`open_device_with_timeout`] に開き方の指定を足したもの。
+///
+/// SCSI パススルーのコマンドタイムアウトは `timeout` より短くそろえる。ドライバ側で
+/// 打ち切れればスレッドを見捨てずに済み、効かない個体では従来どおり見捨てる。
+pub fn open_device_with_timeout_and(
+    id: &str,
+    timeout: std::time::Duration,
+    max_abandoned: u32,
+    options: &OpenOptions,
+) -> Result<Box<dyn Device>> {
+    let mut options = *options;
+    options.scsi = options.scsi.map(|s| s.fit_within(timeout));
+    #[cfg(not(windows))]
+    if options.scsi.is_some() {
+        return Err(scsi_unsupported());
+    }
     let id = id.to_string();
     // 抜き差しすると ID が変わることがある(PLAN.md 11.3)。一度開けたデバイスの
     // 素性を控えておき、同じ ID で開けなくなったら、それと一致するものを探す。
     let known: std::sync::Mutex<Option<DeviceInfo>> = std::sync::Mutex::new(None);
-    let factory: DeviceFactory = Box::new(move || match sys::platform::open_device(&id) {
+    let factory: DeviceFactory = Box::new(move || match open_device_with(&id, &options) {
         Ok(device) => {
             *known.lock().expect("known poisoned") = Some(device.info().clone());
             Ok(device)
@@ -97,7 +215,7 @@ pub fn open_device_with_timeout(
                 return Err(e);
             };
             tracing::info!(from = %id, to = %other, "デバイスの ID が変わっている");
-            sys::platform::open_device(&other)
+            open_device_with(&other, &options)
         }
     });
     Ok(Box::new(TimeoutDevice::new(

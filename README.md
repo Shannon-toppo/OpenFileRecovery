@@ -89,6 +89,8 @@ ofr repair recovered/IMG_0042.jpg repaired/IMG_0042.jpg
 | `--wait-timeout <TIME>` | `5m` | デバイスが応答しなくなったとき、抜き差しを待つ上限 |
 | `--no-wait` | — | 抜き差しを待たず、応答しなくなったら打ち切る |
 | `--no-trim` / `--no-scrape` / `--no-retry` | — | 各パスを省く |
+| `--scsi` | — | (Windows) SCSI パススルーで読む。コマンドごとのタイムアウトが効き、不良セクタの位置が分かる。PLAN.md 11.6 を参照 |
+| `--scsi-limit-recovery` | — | (Windows、`--scsi` と一緒に) デバイス内部のリトライを減らす。デバイスの設定を変える (保存はしないので抜き差しで戻る) |
 | `--unmount` | — | 開始前にデバイスを外す。macOS は `diskutil unmountDisk`、Windows はボリュームをロックして外す (終われば戻る) |
 | `--allow-mounted` | — | `--unmount` で外せないボリュームがあっても、尋ねずに続ける |
 
@@ -664,6 +666,17 @@ Phase 6 (GUI) で足したぶんの手動確認。**1 番が Phase 6 の完了�
    (解析中の警告と OS のエラー文言は日本語のまま出る。これは仕様)。
 6. インストーラ (`npm run tauri build`) で作った `.dmg` / `.msi` から入れたアプリが
    起動し、上と同じことができること。
+
+Windows の SCSI パススルー (PLAN.md 11.6) の手動確認:
+
+1. 管理者の PowerShell で、USB 接続のメモリかカードリーダーのディスク番号を渡して
+   `$env:OFR_TEST_SCSI_DISK=2; cargo test -p ofr-device -- --ignored reads_a_real_disk_via_scsi --nocapture`
+   が通ること (パススルーと `ReadFile` で同じ中身が返る)。
+2. `ofr image \\.\PhysicalDrive2 D:\usb.img --scsi` で、始まる前に「SCSI パススルー (USB): ...」と出て、
+   完走したイメージが `--scsi` なしで取ったものと一致すること。
+3. 内蔵の SD スロットでは「SCSI パススルーが使えない」と出て、通常の読み込みで続くこと。
+4. `--scsi-limit-recovery` を足すと、対応する個体では「エラー回復: リトライ N 回 → 0 回」のように出ること。
+   抜き差しすると元の値に戻ること。
 
 Windows のアンマウント (docs/windows-plan.md A-1) の手動確認:
 
