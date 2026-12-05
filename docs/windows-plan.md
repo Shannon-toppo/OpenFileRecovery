@@ -58,13 +58,20 @@ OS 側の書き込みまで含めて守るなら、マウントを外すのは W
 ファイルシステムが壊れたメディアを挿すと、Windows は「ドライブ E: を使うにはフォーマットする必要があります」
 を出す。ここで「フォーマット」を押されると復旧の難度が跳ね上がる。
 
-> **一部実装済み**。README と、ロックに失敗したときの警告 (GUI) には書いた。
-> Devices 画面に常に出す案内はまだない。
+> **実装済み**。README と、ロックに失敗したときの警告 (GUI) に書いたうえで、
+> Devices 画面にも Windows のときだけ常に案内を出す (ブランチ `windows-drive-letters`)。
 
 **方針**: Devices 画面と README に「このダイアログはキャンセルすること」を明記する。
 A-1 のロックが効いていれば、ジョブ中にこのダイアログから書き込まれることはない。
 
 ### B-1. ボリュームのドライブレターを取得していない
+
+> **実装済み** (ブランチ `windows-drive-letters`)。`DeviceInfo::mount_points` を足し、`ofr list`
+> (表と `--json`) と GUI の一覧に出す。Windows は `GetLogicalDriveStringsW` ではなく、A-1 で使っている
+> ボリューム列挙 (`FindFirstVolumeW` → `GetVolumePathNamesForVolumeNameW`) から逆引きした。
+> フォルダへのマウントポイントも拾えるため。逆引きは純関数 `mount_points_by_disk` に切り出してテストした。
+> macOS は `diskutil list -plist diskN` の `MountPoint` から埋める (APFS の合成ディスク側のマウントは拾わない)。
+> 論理コピーの復旧元候補に使う部分はまだ。
 
 PLAN.md 5.1 は「リムーバブルかどうか、サイズ、ボリュームレターを取得する」としているが、
 `DeviceInfo` にレターがない。Windows の利用者はディスクを `E:` で認識しているので、
@@ -180,8 +187,8 @@ PR の単位と順序。A を先に片付け、B-1 以降は独立している�
 
 | 順 | PR | 内容 | 依存 | 状態 |
 |---|---|---|---|---|
-| 1 | アンマウント (Windows) | A-1。`unmount_device` をガード返しに変え、ボリュームのロック + ディスマウントを実装。A-2 の文言も | — | **済み** (PR #17。A-2 の Devices 画面の案内は残り) |
-| 2 | ドライブレター | B-1。`DeviceInfo::mount_points`、CLI と GUI の表示 | — | 未着手 |
+| 1 | アンマウント (Windows) | A-1。`unmount_device` をガード返しに変え、ボリュームのロック + ディスマウントを実装。A-2 の文言も | — | **済み** (PR #17。A-2 の Devices 画面の案内は 2 で入れた) |
+| 2 | ドライブレター | B-1。`DeviceInfo::mount_points`、CLI と GUI の表示 | — | **済み** (`windows-drive-letters`) |
 | 3 | 文言とパス | B-2, B-6。OS 別の案内、`same_device` と `\\?\` のテスト | 2 (例にレターを使うため) | 未着手 (`--unmount` の説明だけ両 OS 対応済み) |
 | 4 | 配布 | C-1。CLI をリリースに添付、WebView2 の方針、README の手順 | — | 未着手 |
 | 5 | 実機確認 | 3.2 を通して README に記録。ここで見つかった不具合を潰す | 1〜4 | 未着手 |

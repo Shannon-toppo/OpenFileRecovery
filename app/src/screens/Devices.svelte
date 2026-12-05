@@ -93,6 +93,10 @@
     <div class="muted" style="font-size: 12px">✓ {$t("devices.adminOk")}</div>
   {/if}
 
+  {#if privilege?.platform === "windows"}
+    <div class="notice">{$t("devices.formatDialogWin")}</div>
+  {/if}
+
   <div class="panel col">
     <div class="row spread">
       <h3>{$t("steps.device")}</h3>
@@ -116,6 +120,9 @@
               <div class="grow col" style="gap: 2px; align-items: flex-start">
                 <div class="row" style="gap: 8px">
                   <b>{device.name || device.id}</b>
+                  {#if device.mountPoints.length > 0}
+                    <span class="mono">{device.mountPoints.join(", ")}</span>
+                  {/if}
                   <span class="badge">{device.removable ? $t("devices.removable") : $t("devices.internal")}</span>
                   {#if device.isSystemDisk}
                     <span class="badge damaged">{$t("devices.systemDisk")}</span>

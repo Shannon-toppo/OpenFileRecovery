@@ -28,13 +28,20 @@ fn print_table(devices: &[DeviceInfo]) {
         .max()
         .unwrap_or(4)
         .max(4);
+    let mount_width = devices
+        .iter()
+        .map(|d| display_width(&mounts_label(d)))
+        .max()
+        .unwrap_or(10)
+        .max(10);
 
     const KIND_WIDTH: usize = 12;
     const SIZE_WIDTH: usize = 10;
     println!(
-        "{}  {}  {}  {}  備考",
+        "{}  {}  {}  {}  {}  備考",
         pad("ID", id_width),
         pad("名前", name_width),
+        pad("マウント先", mount_width),
         pad_left("容量", SIZE_WIDTH),
         pad("種別", KIND_WIDTH),
     );
@@ -52,9 +59,10 @@ fn print_table(devices: &[DeviceInfo]) {
             ""
         };
         println!(
-            "{}  {}  {}  {}  {}",
+            "{}  {}  {}  {}  {}  {}",
             pad(&d.id, id_width),
             pad(&d.display_name, name_width),
+            pad(&mounts_label(d), mount_width),
             pad_left(&format::bytes(d.size_bytes), SIZE_WIDTH),
             pad(kind, KIND_WIDTH),
             note
@@ -65,6 +73,15 @@ fn print_table(devices: &[DeviceInfo]) {
     println!("生デバイスの読み込みには管理者 / root 権限が必要。");
 }
 
+/// 表のマウント先欄(`E:, F:`)。マウントされていなければ `-`。
+fn mounts_label(d: &DeviceInfo) -> String {
+    if d.mount_points.is_empty() {
+        "-".to_string()
+    } else {
+        d.mount_points.join(", ")
+    }
+}
+
 fn print_json(devices: &[DeviceInfo]) {
     println!("[");
     for (i, d) in devices.iter().enumerate() {
@@ -73,7 +90,7 @@ fn print_json(devices: &[DeviceInfo]) {
             concat!(
                 "  {{\"id\": {}, \"name\": {}, \"kind\": {}, \"size_bytes\": {}, ",
                 "\"block_size\": {}, \"removable\": {}, \"system_disk\": {}, ",
-                "\"selectable\": {}, \"serial\": {}}}{}"
+                "\"selectable\": {}, \"serial\": {}, \"mount_points\": [{}]}}{}"
             ),
             format::json_string(&d.id),
             format::json_string(&d.display_name),
@@ -87,6 +104,11 @@ fn print_json(devices: &[DeviceInfo]) {
                 Some(s) => format::json_string(s),
                 None => "null".to_string(),
             },
+            d.mount_points
+                .iter()
+                .map(|m| format::json_string(m))
+                .collect::<Vec<_>>()
+                .join(", "),
             comma
         );
     }

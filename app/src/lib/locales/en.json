@@ -65,6 +65,7 @@
     "adminExplainMac": "This app is running unprivileged, so reading a device directly will fail. Relaunch as administrator, or make an image from the CLI with sudo in a terminal and open that image instead.",
     "adminExplainWin": "This app is running unprivileged. Right-click the app and choose \"Run as administrator\" (the installed build asks at startup).",
     "relaunch": "Relaunch as administrator",
+    "formatDialogWin": "When a card or drive with a damaged file system is plugged in, Windows may say it needs to be formatted before you can use it. Formatting makes recovery much harder, so always press Cancel.",
     "adminOk": "Running as administrator"
   },
   "mode": {
