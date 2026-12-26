@@ -246,7 +246,7 @@ pub struct UnmountHold;
 
 fn unmount_disk(id: &str) -> Result<()> {
     let bsd = bsd_name(id);
-    let out = Command::new("diskutil")
+    let out = diskutil_command()
         .args(["unmountDisk", &bsd])
         .output()
         .map_err(|e| DeviceError::Query {
@@ -363,8 +363,19 @@ fn natural_disk_order(id: &str) -> (String, u64) {
     (prefix, digits.parse().unwrap_or(0))
 }
 
+/// `diskutil` を起動する [`Command`]。
+///
+/// `sudo ofr` は呼び出し元の `PATH` を引き継ぐ(macOS の sudoers は `secure_path` を
+/// 設定しない)。名前だけで起動すると、`PATH` の手前に置かれた偽の `diskutil` を root で
+/// 実行してしまうので、必ず絶対パスで起動し、子プロセスの `PATH` も固定する。
+fn diskutil_command() -> Command {
+    let mut cmd = Command::new("/usr/sbin/diskutil");
+    cmd.env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+    cmd
+}
+
 fn diskutil_plist(args: &[&str]) -> Option<String> {
-    let out = Command::new("diskutil").args(args).output().ok()?;
+    let out = diskutil_command().args(args).output().ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
@@ -536,6 +547,17 @@ mod tests {
         // 通常のファイルは disk 系 ioctl に答えないので、既定値になる。
         let file = File::open("/dev/null").unwrap();
         assert_eq!(max_read_size(&file, 512), BOUNCE_SIZE);
+    }
+
+    #[test]
+    fn diskutil_is_not_looked_up_on_the_callers_path() {
+        let cmd = diskutil_command();
+        assert_eq!(cmd.get_program(), "/usr/sbin/diskutil");
+        let path = cmd.get_envs().find(|(key, _)| *key == "PATH");
+        assert_eq!(
+            path.and_then(|(_, value)| value),
+            Some("/usr/bin:/bin:/usr/sbin:/sbin".as_ref())
+        );
     }
 
     #[test]
