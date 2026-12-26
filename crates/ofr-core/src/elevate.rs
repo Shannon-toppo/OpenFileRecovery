@@ -22,7 +22,11 @@ use crate::error::{CoreError, Result};
 /// 昇格して起動し直したときのログの置き場(macOS)。
 ///
 /// `osascript` から起動したプロセスは端末に繋がっていないので、ここに残す。
-pub const ELEVATED_LOG: &str = "/tmp/ofr-gui.log";
+///
+/// root のシェルが `>>` で開き、シンボリックリンクも辿る。`/tmp` のように誰でも
+/// 書ける場所だと、先に置かれたリンクの先へ root で書いてしまうので、
+/// root だけが書けるディレクトリに置くこと。
+pub const ELEVATED_LOG: &str = "/var/log/ofr-gui.log";
 
 /// いまの権限。
 #[derive(Debug, Clone, Serialize)]
@@ -230,5 +234,26 @@ impl CoreError {
             )),
             _ => None,
         }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use std::os::unix::fs::MetadataExt;
+    use std::path::Path;
+
+    use super::ELEVATED_LOG;
+
+    #[test]
+    fn elevated_log_directory_is_writable_only_by_root() {
+        let dir = Path::new(ELEVATED_LOG).parent().unwrap();
+        let meta = std::fs::metadata(dir).unwrap();
+        assert_eq!(meta.uid(), 0, "{} の所有者が root でない", dir.display());
+        assert_eq!(
+            meta.mode() & 0o022,
+            0,
+            "{} に root 以外が書ける",
+            dir.display()
+        );
     }
 }
