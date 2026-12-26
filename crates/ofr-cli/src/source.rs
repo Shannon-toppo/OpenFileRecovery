@@ -14,7 +14,8 @@ use ofr_device::Device;
 use ofr_fs::{FileSystem, FsKind};
 
 pub use ofr_core::source::{
-    Volume, check_destination, check_source_selectable, parse_duration, parse_size, same_device,
+    Volume, check_destination, check_source_selectable, create_new_report, parse_duration,
+    parse_size, same_device,
 };
 
 /// `--fs` の選択肢。

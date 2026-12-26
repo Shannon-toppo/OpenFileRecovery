@@ -228,7 +228,7 @@ sudo ofr image /dev/disk4 usb.img --retry-only --retries 10 --verify 3
 | `--start` / `--end` | — | 走査範囲を絞る |
 | `--skip-truncated` | — | 終端を確定できなかったファイルを出力しない |
 | `--dry-run` | — | 書き出さず、見つかるファイルの一覧だけを出す |
-| `--report <PATH>` | `<出力>/carve-report.json` | 結果の JSON |
+| `--report <PATH>` | `<出力>/carve-report.json` | 結果の JSON。既定の名前がすでにあれば `carve-report (2).json` のように番号を付ける |
 
 出力は形式ごとのサブフォルダ (`jpg/`, `mp4/` …) に分かれる。終了コードは
 0 = 走査完了、1 = 中断、2 = エラー。

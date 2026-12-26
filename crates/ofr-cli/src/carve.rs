@@ -10,8 +10,8 @@ use ofr_carve::{CarveOptions, CarveReport, CarvedFile, Carver, FileFormat};
 use crate::Outcome;
 use crate::format;
 use crate::source::{
-    self, check_destination, check_source_selectable, install_cancel_handler, open_source,
-    parse_size,
+    self, check_destination, check_source_selectable, create_new_report, install_cancel_handler,
+    open_source, parse_size,
 };
 
 /// `ofr carve` の引数。
@@ -55,7 +55,8 @@ pub struct CarveArgs {
     #[arg(long)]
     pub dry_run: bool,
 
-    /// JSON レポートの出力先。既定は `<出力>/carve-report.json`。
+    /// JSON レポートの出力先。既定は `<出力>/carve-report.json`
+    /// (すでにあれば上書きせず `carve-report (2).json` のように番号を付ける)。
     #[arg(long)]
     pub report: Option<PathBuf>,
 
@@ -146,7 +147,7 @@ pub fn run(args: CarveArgs) -> Result<Outcome, Box<dyn std::error::Error>> {
         .clone()
         .or_else(|| (!args.dry_run).then(|| args.output.join("carve-report.json")));
     if let Some(path) = report_path {
-        write_report(&path, &args.source, &report)?;
+        let path = write_report(&path, args.report.is_some(), &args.source, &report)?;
         println!("レポート: {}", path.display());
     }
 
@@ -299,12 +300,16 @@ fn print_summary(report: &CarveReport, args: &CarveArgs) {
     }
 }
 
-/// 結果を JSON で書き出す。GUI やスクリプトからはこれを読む。
+/// 結果を JSON で書き出し、実際に書いたパスを返す。GUI やスクリプトからはこれを読む。
+///
+/// `overwrite` は `--report` で名指しされたときだけ真にする。既定の名前は他の利用者にも
+/// 予測でき、リンクを置かれうるので、既存のものは開かない。
 fn write_report(
     path: &std::path::Path,
+    overwrite: bool,
     source: &str,
     report: &CarveReport,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
     if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
@@ -336,8 +341,13 @@ fn write_report(
         });
     }
     out.push_str("  ]\n}\n");
-    std::fs::write(path, out)?;
-    Ok(())
+    if overwrite {
+        std::fs::write(path, out)?;
+        return Ok(path.to_path_buf());
+    }
+    let (mut file, created) = create_new_report(path)?;
+    file.write_all(out.as_bytes())?;
+    Ok(created)
 }
 
 fn file_json(f: &CarvedFile) -> String {
