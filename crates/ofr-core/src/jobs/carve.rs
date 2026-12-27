@@ -3,6 +3,8 @@
 //! 見つけたファイルは 1 件ずつイベントで流す(間引かない)。GUI は
 //! 走査しながら結果ツリーを育てられる。
 
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ofr_carve::{CarveOptions, Carver, FileFormat};
@@ -122,7 +124,7 @@ pub(crate) fn run(ctx: &JobCtx, req: CarveRequest) -> Result<(Outcome, JobResult
         .map(|f| CarvedFileDto::new(f, Some(&req.output)))
         .collect();
     match write_report(&report_path, &req.source, &summary, &files) {
-        Ok(()) => summary.report_path = Some(report_path.display().to_string()),
+        Ok(path) => summary.report_path = Some(path.display().to_string()),
         Err(e) => ctx.note(
             NoteLevel::Warn,
             format!("レポートを作成できませんでした: {}", e.full_message()),
@@ -157,12 +159,13 @@ pub(crate) fn run(ctx: &JobCtx, req: CarveRequest) -> Result<(Outcome, JobResult
     ))
 }
 
+/// レポートを書き出し、実際に書いたパスを返す。
 fn write_report(
-    path: &std::path::Path,
+    path: &Path,
     source: &str,
     summary: &CarveSummaryDto,
     files: &[CarvedFileDto],
-) -> Result<()> {
+) -> Result<PathBuf> {
     #[derive(serde::Serialize)]
     #[serde(rename_all = "camelCase")]
     struct Report<'a> {
@@ -186,8 +189,13 @@ fn write_report(
         path: path.to_path_buf(),
         source: std::io::Error::other(e.to_string()),
     })?;
-    std::fs::write(path, json).map_err(|e| CoreError::Io {
+    let (mut file, created) = source::create_new_report(path).map_err(|e| CoreError::Io {
         path: path.to_path_buf(),
         source: e,
-    })
+    })?;
+    file.write_all(&json).map_err(|e| CoreError::Io {
+        path: created.clone(),
+        source: e,
+    })?;
+    Ok(created)
 }

@@ -16,8 +16,11 @@
 //! `# uncertain` の行だけは本家にない拡張で、多数決で内容が揃わなかった範囲を
 //! 持つ(PLAN.md 11.5)。ddrescue はコメントとして読み飛ばすので互換は崩れない。
 
+use std::collections::hash_map::RandomState;
 use std::fmt::Write as _;
 use std::fs;
+use std::hash::{BuildHasher, Hasher};
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use crate::blocks::{Block, BlockList, BlockStatus};
@@ -181,18 +184,22 @@ impl MapFile {
     ///
     /// 一時ファイルへ書いてから rename する。書き込み中に電源が落ちても
     /// 前回の mapfile が壊れないようにするため。
+    ///
+    /// 管理者権限で動くので、出力先のフォルダに他のユーザーが仕込んだリンクを
+    /// 辿って書いてはならない。一時ファイルは推測できない名前で必ず新規に作る。
     pub fn save(&self, path: &Path) -> Result<()> {
-        let tmp: PathBuf = path.with_extension(match path.extension() {
-            Some(ext) => format!("{}.tmp", ext.to_string_lossy()),
-            None => "tmp".to_string(),
-        });
-        fs::write(&tmp, self.to_text()).map_err(|e| ImageError::Io {
+        let tmp = temp_path(path);
+        write_new(&tmp, self.to_text().as_bytes()).map_err(|e| ImageError::Io {
             path: tmp.clone(),
             source: e,
         })?;
-        fs::rename(&tmp, path).map_err(|e| ImageError::Io {
-            path: path.to_path_buf(),
-            source: e,
+        fs::rename(&tmp, path).map_err(|e| {
+            // 名前が毎回違うので、残すと次の保存で上書きされずに溜まる。
+            let _ = fs::remove_file(&tmp);
+            ImageError::Io {
+                path: path.to_path_buf(),
+                source: e,
+            }
         })
     }
 
@@ -229,6 +236,31 @@ impl MapFile {
         }
         s
     }
+}
+
+/// `path` と同じフォルダに置く、推測できない名前の一時ファイルのパス。
+///
+/// 元のファイル名は含めない。長い名前に足すと、ファイル名の長さの上限を超えうるため。
+fn temp_path(path: &Path) -> PathBuf {
+    // `RandomState` の鍵は OS の乱数から作られる。
+    let random = RandomState::new().build_hasher().finish();
+    path.with_file_name(format!("ofr-map-{random:016x}.tmp"))
+}
+
+/// `path` を新規に作って書く。
+///
+/// 同じ名前のものが既にあれば、それがリンクでも辿らずに `AlreadyExists` で失敗する。
+fn write_new(path: &Path, data: &[u8]) -> io::Result<()> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    let written = file.write_all(data);
+    drop(file);
+    if written.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    written
 }
 
 /// `# uncertain <pos> <size>` を読む(PLAN.md 11.5)。他のコメントなら `None`。
@@ -367,6 +399,85 @@ mod tests {
         let loaded = MapFile::load(&path).unwrap();
         assert_eq!(loaded.blocks.rescued(), 4096);
         // 一時ファイルは残らない。
-        assert!(!path.with_extension("map.tmp").exists());
+        assert_eq!(file_names(dir.path()), ["image.img.map"]);
+    }
+
+    fn file_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn save_does_not_write_through_a_planted_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("image.img.map");
+        let victim = dir.path().join("victim");
+        fs::write(&victim, "original").unwrap();
+        // 以前の一時ファイル名は推測できたので、ここにリンクを置かれると辿っていた。
+        fs::hard_link(&victim, dir.path().join("image.img.map.tmp")).unwrap();
+
+        let map = MapFile::new(8192);
+        map.save(&path).unwrap();
+        map.save(&path).unwrap();
+
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "original");
+        assert_eq!(MapFile::load(&path).unwrap(), map);
+    }
+
+    #[test]
+    fn failed_save_leaves_no_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        // 空でないフォルダは rename で置き換えられない。
+        let path = dir.path().join("image.img.map");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("x"), "").unwrap();
+
+        assert!(MapFile::new(8192).save(&path).is_err());
+        assert_eq!(file_names(dir.path()), ["image.img.map"]);
+    }
+
+    #[test]
+    fn temp_paths_differ_and_stay_in_the_same_folder() {
+        let path = Path::new("out").join("image.img.map");
+        let (a, b) = (temp_path(&path), temp_path(&path));
+        assert_ne!(a, b);
+        assert_eq!(a.parent(), path.parent());
+        assert_eq!(b.parent(), path.parent());
+    }
+
+    #[test]
+    fn write_new_refuses_existing_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("victim");
+        fs::write(&victim, "original").unwrap();
+        let link = dir.path().join("link");
+        fs::hard_link(&victim, &link).unwrap();
+
+        let err = write_new(&link, b"overwritten").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "original");
+    }
+
+    /// 壊れたシンボリックリンクも含めて辿らない(辿ると指す先に作ってしまう)。
+    #[cfg(unix)]
+    #[test]
+    fn write_new_refuses_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("victim");
+        fs::write(&victim, "original").unwrap();
+        let missing = dir.path().join("missing");
+
+        for (name, target) in [("link", &victim), ("dangling", &missing)] {
+            let link = dir.path().join(name);
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            let err = write_new(&link, b"overwritten").unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        }
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "original");
+        assert!(!missing.exists());
     }
 }

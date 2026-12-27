@@ -285,6 +285,65 @@ fn carve_finds_files_without_a_filesystem() {
     assert!(report.contains("\"confidence\": \"exact\""), "{report}");
 }
 
+/// 既定の名前に置かれたリンクの先や前回のレポートを上書きしないこと。
+/// `sudo ofr carve` で他の利用者のリンクをたどると任意のファイルを潰してしまう。
+#[test]
+fn carve_never_writes_through_an_existing_default_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let (image, _, _) = carve_image();
+    let path = dir.path().join("nofs.img");
+    std::fs::write(&path, &image).unwrap();
+    let victim = dir.path().join("victim.conf");
+    std::fs::write(&victim, b"keep me").unwrap();
+    let dest = dir.path().join("carved");
+    std::fs::create_dir(&dest).unwrap();
+
+    // ハードリンクはどの OS でも特別な権限なしに作れる。
+    let first = dest.join("carve-report.json");
+    std::fs::hard_link(&victim, &first).unwrap();
+    let second = dest.join("carve-report (2).json");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&victim, &second).unwrap();
+    #[cfg(not(unix))]
+    std::fs::write(&second, b"keep me").unwrap();
+
+    let output = ofr(&["carve", path.to_str().unwrap(), dest.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(EXIT_OK), "{}", stdout(&output));
+
+    for kept in [&victim, &first, &second] {
+        assert_eq!(std::fs::read(kept).unwrap(), b"keep me", "{kept:?}");
+    }
+    let report = dest.join("carve-report (3).json");
+    let json = std::fs::read_to_string(&report).unwrap();
+    assert!(json.contains("\"format\": \"pdf\""), "{json}");
+    // 画面には実際に書いた場所を出す。
+    let text = stdout(&output);
+    assert!(text.contains(&report.display().to_string()), "{text}");
+}
+
+/// `--report` で名指ししたファイルは、これまでどおり上書きする。
+#[test]
+fn carve_overwrites_an_explicit_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let (image, _, _) = carve_image();
+    let path = dir.path().join("nofs.img");
+    std::fs::write(&path, &image).unwrap();
+    let dest = dir.path().join("carved");
+    let report = dir.path().join("result.json");
+    std::fs::write(&report, b"old").unwrap();
+
+    let output = ofr(&[
+        "carve",
+        path.to_str().unwrap(),
+        dest.to_str().unwrap(),
+        "--report",
+        report.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(EXIT_OK), "{}", stdout(&output));
+    let json = std::fs::read_to_string(&report).unwrap();
+    assert!(json.contains("\"format\": \"pdf\""), "{json}");
+}
+
 #[test]
 fn carve_dry_run_lists_without_writing() {
     let dir = tempfile::tempdir().unwrap();

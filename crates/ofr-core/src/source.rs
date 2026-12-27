@@ -8,7 +8,8 @@
 //! **起動ディスク / 同一デバイスの拒否**は復旧ソフトの根幹なので、
 //! 判定を 2 か所に分けて片方だけ直す事故を起こさないため。
 
-use std::path::Path;
+use std::fs::File;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ofr_device::{Device, FileDevice, OpenOptions, SliceDevice};
@@ -124,6 +125,36 @@ pub fn check_destination(source_id: &str, dest: &Path) -> Result<()> {
         });
     }
     Ok(())
+}
+
+/// 決まった名前のレポートを、必ず新しいファイルとして作る。
+///
+/// 管理者権限で動いているときに既定の名前をそのまま開くと、出力先に書ける
+/// 他の利用者が同じ名前で置いたリンクをたどり、リンク先を潰してしまう。
+/// `create_new` は既存のファイルもリンク(切れたものを含む)も開かないので、
+/// 名前がふさがっていれば `名前 (2).json` のように番号を付けて作り直す。
+/// 前回のレポートも残る。戻り値は開いたファイルと、実際に作ったパス。
+pub fn create_new_report(path: &Path) -> std::io::Result<(File, PathBuf)> {
+    /// 試す名前の上限。
+    const MAX_NAMES: u32 = 10_000;
+
+    let mut candidate = path.to_path_buf();
+    let mut n = 1;
+    loop {
+        match File::create_new(&candidate) {
+            Ok(file) => return Ok((file, candidate)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < MAX_NAMES => {}
+            Err(e) => return Err(e),
+        }
+        n += 1;
+        let mut name = path.file_stem().unwrap_or_default().to_os_string();
+        name.push(format!(" ({n})"));
+        if let Some(ext) = path.extension() {
+            name.push(".");
+            name.push(ext);
+        }
+        candidate = path.with_file_name(name);
+    }
 }
 
 /// デバイス ID の同一判定。`/dev/disk4` と `disk4` のような表記揺れを吸収する。

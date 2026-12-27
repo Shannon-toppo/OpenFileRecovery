@@ -292,6 +292,59 @@ fn carving_streams_found_files_and_previews_them() {
     assert!(preview.bytes > 0);
 }
 
+/// レポートの名前に置かれたリンクの先や前回のレポートを、上書きしないこと。
+///
+/// GUI は管理者権限で動くので、出力先に書ける他の利用者がリンクを置くと
+/// 任意のファイルを潰せてしまう。
+#[test]
+fn carving_never_writes_through_an_existing_report_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_image(dir.path(), "carve.img", &vec![0u8; 64 << 10]);
+    let victim = write_image(dir.path(), "victim.conf", b"keep me");
+    let out = dir.path().join("carved");
+    std::fs::create_dir(&out).unwrap();
+
+    // ハードリンクはどの OS でも特別な権限なしに作れる。
+    let first = out.join(ofr_core::CARVE_REPORT_NAME);
+    std::fs::hard_link(&victim, &first).unwrap();
+    let second = out.join("carve-report (2).json");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&victim, &second).unwrap();
+    #[cfg(not(unix))]
+    std::fs::write(&second, b"keep me").unwrap();
+
+    let core = Core::new();
+    let (_, _, last) = run(
+        &core,
+        JobRequest::Carve(
+            serde_json::from_value(serde_json::json!({
+                "kind": "carve",
+                "source": path,
+                "output": out,
+            }))
+            .unwrap(),
+        ),
+    );
+    let JobEvent::Finished { result, .. } = last else {
+        panic!("カービングが失敗した: {last:?}");
+    };
+    let JobResult::Carve(carve) = *result else {
+        panic!("結果の型が違う");
+    };
+
+    for kept in [&victim, &first, &second] {
+        assert_eq!(std::fs::read(kept).unwrap(), b"keep me", "{kept:?}");
+    }
+    // 実際に書いた場所が結果に出ること。
+    let report = out.join("carve-report (3).json");
+    assert_eq!(
+        carve.summary.report_path,
+        Some(report.display().to_string())
+    );
+    let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
+    assert_eq!(json["summary"]["found"], 0);
+}
+
 /// 中断すると、そこまでの結果を持って終わること。
 #[test]
 fn cancelling_stops_the_job() {
