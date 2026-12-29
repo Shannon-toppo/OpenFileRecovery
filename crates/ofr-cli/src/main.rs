@@ -99,6 +99,10 @@ enum Command {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     init_tracing(cli.verbose);
+    if let Err(e) = split_privileges() {
+        eprintln!("エラー: 権限を分けられない: {e}");
+        return ExitCode::from(EXIT_ERROR);
+    }
 
     let result = match cli.command {
         Command::List { json } => list::run(json)
@@ -123,6 +127,32 @@ fn main() -> ExitCode {
                 source = s.source();
             }
             ExitCode::from(EXIT_ERROR)
+        }
+    }
+}
+
+/// 生デバイスの読み込みだけを管理者のプロセスに残す(試作。`OFR_PRIVSEP=1` のときだけ)。
+///
+/// 起動し直した側はここから戻って普段どおり動く。管理者側は戻らず、相手と同じ
+/// 終了コードで終わる。
+fn split_privileges() -> std::io::Result<()> {
+    use ofr_device::broker::{self, DeviceBackend, Split};
+
+    let wanted = match std::env::var("OFR_PRIVSEP").as_deref() {
+        Ok("1") => ofr_core::elevate::is_elevated(),
+        // 動作確認用。管理者でなくても分ける。
+        Ok("force") => true,
+        _ => false,
+    };
+    if !wanted && std::env::var_os(broker::CHANNEL_ENV).is_none() {
+        return Ok(());
+    }
+    match broker::split()? {
+        Split::User => Ok(()),
+        Split::Parent(parent) => {
+            // Ctrl-C は両方に届く。中断の後始末は相手がするので、こちらは待つ。
+            ctrlc::set_handler(|| {}).map_err(std::io::Error::other)?;
+            parent.run(&mut DeviceBackend)
         }
     }
 }

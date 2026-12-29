@@ -26,6 +26,7 @@
 #![deny(unsafe_code)]
 
 pub mod align;
+pub mod broker;
 mod device;
 mod error;
 mod file;
@@ -64,7 +65,7 @@ pub fn list_devices() -> Result<Vec<DeviceInfo>> {
 /// `\\.\PhysicalDrive2`、macOS なら `/dev/disk4`)。生デバイスの読み込みには
 /// 管理者 / root 権限が必要。
 pub fn open_device(id: &str) -> Result<Box<dyn Device>> {
-    sys::platform::open_device(id)
+    open_device_with(id, &OpenOptions::default())
 }
 
 /// デバイスの開き方の指定。
@@ -122,6 +123,9 @@ impl ScsiOptions {
 /// SCSI パススルーを指定しても、使えない個体(SD ホストコントローラ直結など)では
 /// 警告を出して従来の読み込みで続ける。Windows 以外で指定するとエラー。
 pub fn open_device_with(id: &str, options: &OpenOptions) -> Result<Box<dyn Device>> {
+    if let Some(client) = broker::client() {
+        return Ok(Box::new(client.open(id, None, options.scsi)?));
+    }
     #[cfg(windows)]
     {
         sys::windows::open_device_with(id, options.scsi.map(scsi_settings))
@@ -131,7 +135,7 @@ pub fn open_device_with(id: &str, options: &OpenOptions) -> Result<Box<dyn Devic
         if options.scsi.is_some() {
             return Err(scsi_unsupported());
         }
-        open_device(id)
+        sys::platform::open_device(id)
     }
 }
 
@@ -141,6 +145,9 @@ pub fn open_device_with(id: &str, options: &OpenOptions) -> Result<Box<dyn Devic
 /// ここで行う。使えなければ [`DeviceError::Unsupported`] で理由を返すので、呼び出し側は
 /// 利用者にそれを見せてから、従来の読み込みで続けるかを決められる。
 pub fn probe_scsi(id: &str, options: ScsiOptions) -> Result<String> {
+    if let Some(client) = broker::client() {
+        return client.probe_scsi(id, options);
+    }
     #[cfg(windows)]
     {
         sys::windows::probe_scsi(id, scsi_settings(options))
@@ -191,6 +198,14 @@ pub fn open_device_with_timeout_and(
     max_abandoned: u32,
     options: &OpenOptions,
 ) -> Result<Box<dyn Device>> {
+    // 分離しているときは、見捨てたスレッドを抱える役も管理者側に任せる。
+    if let Some(client) = broker::client() {
+        return Ok(Box::new(client.open(
+            id,
+            Some((timeout, max_abandoned)),
+            options.scsi,
+        )?));
+    }
     let mut options = *options;
     options.scsi = options.scsi.map(|s| s.fit_within(timeout));
     #[cfg(not(windows))]
@@ -273,10 +288,17 @@ pub fn disk_id_for_path(path: &std::path::Path) -> Option<String> {
 ///   [`Unmounted::failed`] に入る(エラーにはしない)。マウントされたままでも
 ///   読み込みはできるので、続けるかどうかは呼び出し側が決める。
 pub fn unmount_device(id: &str) -> Result<Unmounted> {
+    if let Some(client) = broker::client() {
+        let (hold, failed) = client.unmount(id)?;
+        return Ok(Unmounted {
+            failed,
+            _hold: Hold::Remote(hold),
+        });
+    }
     let (hold, failed) = sys::platform::unmount_device(id)?;
     Ok(Unmounted {
         failed,
-        _hold: hold,
+        _hold: Hold::Local(hold),
     })
 }
 
@@ -286,7 +308,14 @@ pub fn unmount_device(id: &str) -> Result<Unmounted> {
 pub struct Unmounted {
     /// 外せなかったボリューム。空なら全部外せた。
     pub failed: Vec<LockFailure>,
-    _hold: sys::platform::UnmountHold,
+    _hold: Hold,
+}
+
+/// ロックの持ち主。落とすためだけに持つ。
+#[derive(Debug)]
+enum Hold {
+    Local(#[allow(dead_code)] sys::platform::UnmountHold),
+    Remote(#[allow(dead_code)] broker::RemoteHold),
 }
 
 impl Unmounted {

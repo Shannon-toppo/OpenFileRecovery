@@ -357,11 +357,6 @@ fn is_drive_letter(s: &str) -> bool {
     b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
 }
 
-/// デバイスを開く。`id` は [`list_devices`] が返す `DeviceInfo::id`。
-pub fn open_device(id: &str) -> Result<Box<dyn Device>> {
-    Ok(Box::new(WindowsDevice::open(id)?))
-}
-
 /// パスが載っている物理ドライブの ID(`\\.\PhysicalDrive2`)。
 pub fn disk_id_for_path(path: &Path) -> Option<String> {
     let root = volume_path_name(path)?;
